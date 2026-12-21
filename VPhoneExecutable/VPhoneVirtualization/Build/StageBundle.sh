@@ -187,13 +187,17 @@ guest_compatibility_library="$(/usr/bin/xcrun swift-stdlib-tool --print \
 # tracked changes is marked dirty. Outside a git checkout the key is removed,
 # so an incremental build never keeps a stale hash.
 info_plist="$bundle/Contents/Info.plist"
-if build_hash="$(/usr/bin/git -C "$root" rev-parse --verify --short HEAD 2>/dev/null)"; then
+if build_hash="$(/usr/bin/git -C "$root" rev-parse --verify --short=8 HEAD 2>/dev/null)"; then
     if [[ -n "$(/usr/bin/git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
         build_hash+="-dirty"
     fi
     /usr/bin/plutil -replace VPhoneBuildHash -string "$build_hash" "$info_plist"
+    # Keep the numeric short version for Launchpad's compatibility checks.
+    base_version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$info_plist")"
+    /usr/bin/plutil -replace CFBundleName -string "$base_version-$build_hash" "$info_plist"
 else
     /usr/bin/plutil -remove VPhoneBuildHash "$info_plist" 2>/dev/null || true
+    /usr/bin/plutil -replace CFBundleName -string VPhone "$info_plist"
 fi
 
 # The boot ROM new machines copy (vm new), with the licences it is
