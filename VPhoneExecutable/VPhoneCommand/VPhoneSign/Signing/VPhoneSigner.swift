@@ -285,7 +285,9 @@ public enum VPhoneSigner {
                 let start = base + headerSize + cursor
                 let command: UInt32 = data.littleEndianValue(at: start)
                 let size = Int(data.littleEndianValue(at: start + 4) as UInt32)
-                guard size >= 8, size % 8 == 0, cursor + size <= commandsSize else { return false }
+                guard VPhoneMachOImage.canReadCommand(
+                    command, size: size, in: data, at: start, remaining: commandsSize - cursor,
+                ) else { return false }
                 if command == UInt32(LC_CODE_SIGNATURE), size >= MemoryLayout<linkedit_data_command>.size {
                     signature = (
                         Int(data.littleEndianValue(at: start + 8) as UInt32),

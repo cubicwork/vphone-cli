@@ -58,6 +58,23 @@ struct VPhoneMachOImage {
     /// Keep these bytes intact when there is an ARM64 slice to sign.
     static let preservedCPUTypes: Set<cpu_type_t> = [CPU_TYPE_ARM, CPU_TYPE_ARM64_32, CPU_TYPE_X86_64]
 
+    /// Some IPAs use 4-byte alignment for LC_LOAD_DYLIB in an ARM64 image.
+    /// Read the original command boundaries and pad only when rebuilding.
+    static func canReadCommand(
+        _ command: UInt32, size: Int, in data: Data, at start: Int, remaining: Int,
+    ) -> Bool {
+        guard size >= 8, size <= remaining else { return false }
+        if size % 8 == 0 { return true }
+        guard command == UInt32(LC_LOAD_DYLIB), size % 4 == 0,
+              size > MemoryLayout<dylib_command>.size else { return false }
+        let name = Int(data.littleEndianValue(at: start + 8) as UInt32)
+        guard name >= MemoryLayout<dylib_command>.size, name < size else { return false }
+        let base = data.startIndex + start
+        let path = data[base + name ..< base + size]
+        guard let end = path.firstIndex(of: 0), end > path.startIndex else { return false }
+        return path[end...].allSatisfy { $0 == 0 }
+    }
+
     init(file: Data, range: Range<Int>) throws {
         guard file.holds(range.lowerBound, range.count), range.count >= Self.headerSize else {
             throw VPhoneSignError.malformed("slice at \(range.lowerBound) runs past the end of the file")
@@ -107,7 +124,7 @@ struct VPhoneMachOImage {
             let start = Self.headerSize + cursor
             let command: UInt32 = image.littleEndianValue(at: start)
             let size = Int(image.littleEndianValue(at: start + 4) as UInt32)
-            guard size >= 8, size % 8 == 0, cursor + size <= commandsSize else {
+            guard Self.canReadCommand(command, size: size, in: image, at: start, remaining: commandsSize - cursor) else {
                 throw VPhoneSignError.malformed("load command 0x\(String(command, radix: 16)) has size \(size)")
             }
             commands.append((command, cursor, size))
@@ -340,7 +357,10 @@ struct VPhoneMachOImage {
         // last anyway and nothing moves.
         var carried = commands.filter { $0.command != UInt32(LC_CODE_SIGNATURE) }
         let commandSize = MemoryLayout<linkedit_data_command>.size
-        var rebuilt = carried.reduce(0) { $0 + $1.size } + commandSize
+        func rebuiltSize() -> Int {
+            carried.reduce(commandSize) { $0 + $1.size.aligned(to: 8) }
+        }
+        var rebuilt = rebuiltSize()
 
         // Whatever holds content has to start after the commands. The check
         // comes before anything is written: a section over them is exactly
@@ -350,6 +370,16 @@ struct VPhoneMachOImage {
                 + (segment.sections.isEmpty && segment.fileSize > 0 ? [segment.fileOffset] : [])
         }
         let firstContent = content.filter { $0 > 0 }.min() ?? 0
+        // Only consume verified header padding. Do not remove metadata or move
+        // a section to make an otherwise unaligned dependency fit.
+        if carried.contains(where: { $0.size % 8 != 0 }), let last = commands.last {
+            let usedEnd = Self.headerSize + last.offset + last.size
+            let end = Self.headerSize + max(rebuilt, commandsSize)
+            guard rebuilt <= Int(UInt32.max), UInt64(end) <= firstContent, end <= codeEnd,
+                  image[usedEnd ..< end].allSatisfy({ $0 == 0 }) else {
+                throw VPhoneSignError.noRoom("insufficient zero padding for LC_LOAD_DYLIB alignment")
+            }
+        }
         // An earlier pipeline step may have spent the header padding already:
         // the CFW launchd injection does exactly that on iOS 18.6.2, where 16
         // bytes of slack leave no room for the fresh LC_CODE_SIGNATURE once
@@ -359,7 +389,7 @@ struct VPhoneMachOImage {
            carried.contains(where: { $0.command == UInt32(LC_SOURCE_VERSION) })
         {
             carried.removeAll { $0.command == UInt32(LC_SOURCE_VERSION) }
-            rebuilt = carried.reduce(0) { $0 + $1.size } + commandSize
+            rebuilt = rebuiltSize()
         }
         // iOS 26.3 launchd has no LC_SOURCE_VERSION and can still run out of
         // command space after the CFW dylib injection. LC_UUID is not required
@@ -369,7 +399,7 @@ struct VPhoneMachOImage {
            carried.contains(where: { $0.command == UInt32(LC_UUID) })
         {
             carried.removeAll { $0.command == UInt32(LC_UUID) }
-            rebuilt = carried.reduce(0) { $0 + $1.size } + commandSize
+            rebuilt = rebuiltSize()
         }
 
         guard UInt64(Self.headerSize + max(rebuilt, commandsSize)) <= firstContent,
@@ -385,6 +415,11 @@ struct VPhoneMachOImage {
             var bytes = image.subdata(
                 in: Self.headerSize + command.offset ..< Self.headerSize + command.offset + command.size,
             )
+            if command.size % 8 != 0 {
+                let alignedSize = command.size.aligned(to: 8)
+                bytes.append(Data(count: alignedSize - command.size))
+                bytes.storeLittleEndian(UInt32(alignedSize), at: 4)
+            }
             // ldid sets the size of every __LINKEDIT there is
             if command.command == UInt32(LC_SEGMENT_64), Self.name(in: bytes, at: 8) == Self.linkedit {
                 let start: UInt64 = bytes.littleEndianValue(at: 40)

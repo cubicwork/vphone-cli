@@ -1,0 +1,126 @@
+import Foundation
+import MachO
+import Testing
+@testable import VPhoneSign
+
+@Suite("LC_LOAD_DYLIB alignment")
+struct VPhoneSignLoadCommandTests {
+    // Grow the existing dependency into header padding, keeping all section
+    // offsets fixed. The following commands immediately follow the declared size.
+    private func fixture(size: Int) throws -> (data: Data, start: Int) {
+        let source = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
+        var data = try VPhoneSigner.sign(source, options: .init(identifier: "hello-dylib", style: .ldid))
+        let image = try VPhoneMachOImage(file: data, range: 0 ..< data.count)
+        let load = try #require(image.commands.first { $0.command == UInt32(LC_LOAD_DYLIB) })
+        let header = MemoryLayout<mach_header_64>.size
+        let start = header + load.offset
+        let end = header + image.commandsSize
+        let growth = size - load.size
+        try #require(growth >= 0 && data[end ..< end + growth].allSatisfy { $0 == 0 })
+        data.replaceSubrange(
+            (start + load.size) ..< (end + growth),
+            with: Data(count: growth) + data[(start + load.size) ..< end],
+        )
+        data.storeLittleEndian(UInt32(size), at: start + 4)
+        data.storeLittleEndian(UInt32(image.commandsSize + growth), at: 20)
+        return (data, start)
+    }
+
+    @Test(arguments: [VPhoneSignOptions.Style.ldid, .appleAdHoc])
+    func `a 100-byte dependency signs exactly like a 104-byte dependency`(style: VPhoneSignOptions.Style) throws {
+        let input = try fixture(size: 100)
+        let reference = try fixture(size: 104)
+        let options = VPhoneSignOptions(identifier: "aligned", style: style)
+        let signed = try VPhoneSigner.sign(input.data, options: options)
+        #expect(signed == (try VPhoneSigner.sign(reference.data, options: options)))
+        #expect(try VPhoneSigner.sign(signed, options: options) == signed)
+        #expect(try VPhoneSigner.identifier(in: signed) == "aligned")
+        if style == .appleAdHoc {
+            let directory = try VPhoneSignFixtures.temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let output = directory.appendingPathComponent("aligned.dylib")
+            try signed.write(to: output)
+            let result = try VPhoneSignFixtures.run(
+                URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--strict", output.path],
+            )
+            #expect(result.status == 0, "\(result.error)")
+        }
+    }
+
+    @Test
+    func `library inspection follows unaligned input offsets even in a Data slice`() throws {
+        let input = try fixture(size: 100)
+        #expect(VPhoneSigner.needsAdHocLibraryResign(in: try fixture(size: 104).data))
+        let padded = Data(count: 7) + input.data
+        #expect(VPhoneSigner.needsAdHocLibraryResign(in: padded[7...]))
+    }
+
+    @Test
+    func `repairing ARM64 in a universal library preserves the Intel slice`() throws {
+        let intel = VPhoneSignFatSliceTests.preservedImage(CPU_TYPE_X86_64)
+        let input = VPhoneSignFatSliceTests.fat([intel, try fixture(size: 100).data])
+        let reference = VPhoneSignFatSliceTests.fat([intel, try fixture(size: 104).data])
+        let options = VPhoneSignOptions(identifier: "universal")
+        #expect(VPhoneSigner.needsAdHocLibraryResign(in: input))
+        #expect(try VPhoneSigner.sign(input, options: options) == VPhoneSigner.sign(reference, options: options))
+    }
+
+    @Test
+    func `only bounded four-byte-aligned dependencies with terminated paths are repaired`() throws {
+        let (input, start) = try fixture(size: 100)
+        var other = input
+        other.storeLittleEndian(UInt32(LC_ID_DYLIB), at: start)
+        var badOffset = input
+        badOffset.storeLittleEndian(UInt32(100), at: start + 8)
+        var missingTerminator = input
+        missingTerminator.replaceSubrange(start + 24 ..< start + 100, with: Data(repeating: 65, count: 76))
+        var empty = input
+        empty[start + 24] = 0
+        var nonzeroTail = input
+        nonzeroTail[start + 99] = 1
+        var overrun = input
+        overrun.storeLittleEndian(UInt32.max - 3, at: start + 4)
+        for data in [other, badOffset, missingTerminator, empty, nonzeroTail, overrun, try fixture(size: 99).data] {
+            #expect(throws: VPhoneSignError.self) {
+                try VPhoneSigner.sign(data, options: .init(identifier: "invalid"))
+            }
+            #expect(!VPhoneSigner.needsAdHocLibraryResign(in: data))
+        }
+    }
+
+    @Test
+    func `a path ending at the original boundary is retained with four zero bytes`() throws {
+        var (input, start) = try fixture(size: 100)
+        let path = Data(("/" + String(repeating: "a", count: 68) + ".dylib\0").utf8)
+        try #require(path.count == 76)
+        input.replaceSubrange(start + 24 ..< start + 100, with: path)
+        let signed = try VPhoneSigner.sign(input, options: .init(identifier: "long-name"))
+        #expect(signed.littleEndianValue(at: start + 4) as UInt32 == 104)
+        #expect(signed[start + 24 ..< start + 104] == path + Data(count: 4))
+    }
+
+    @Test(arguments: [true, false])
+    func `padding cannot overwrite a section or occupied slack`(sectionAtEnd: Bool) throws {
+        var data = try fixture(size: 100).data
+        let end = MemoryLayout<mach_header_64>.size + Int(data.littleEndianValue(at: 20) as UInt32)
+        if sectionAtEnd {
+            let image = try VPhoneMachOImage(file: data, range: 0 ..< data.count)
+            let text = try #require(image.segments.first { $0.name == "__TEXT" })
+            let section = MemoryLayout<mach_header_64>.size + text.commandOffset + MemoryLayout<segment_command_64>.size
+            data.storeLittleEndian(UInt32(end), at: section + 48)
+        } else {
+            data[end] = 0xA5
+        }
+        let directory = try VPhoneSignFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("occupied.dylib")
+        try data.write(to: file)
+        do {
+            try VPhoneSigner.sign(fileAt: file, options: .init(identifier: "occupied"))
+            Issue.record("signing overwrote occupied bytes")
+        } catch let error as VPhoneSignError {
+            guard case .noRoom = error else { throw error }
+        }
+        #expect(try Data(contentsOf: file) == data)
+    }
+}
