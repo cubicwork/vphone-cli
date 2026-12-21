@@ -153,11 +153,11 @@ struct VPhoneSignStyleTests {
         }
     }
 
-    @Test(arguments: VPhoneSignFatSliceTests.legacyCPUTypes)
-    func `needsAdHocLibraryResign looks past a preserved 32-bit-header slice`(cpuType: Int32) throws {
+    @Test(arguments: VPhoneSignFatSliceTests.preservedCPUTypes)
+    func `needsAdHocLibraryResign looks past a preserved slice`(cpuType: Int32) throws {
         let dylib = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
         let ldidDylib = try VPhoneSigner.sign(dylib, options: .init(identifier: "hello-dylib", style: .ldid))
-        let legacy = VPhoneSignFatSliceTests.thin32(cpuType)
+        let legacy = VPhoneSignFatSliceTests.preservedImage(cpuType)
         #expect(VPhoneSigner.needsAdHocLibraryResign(in: VPhoneSignFatSliceTests.fat([ldidDylib, legacy])))
         #expect(VPhoneSigner.needsAdHocLibraryResign(in: VPhoneSignFatSliceTests.fat([legacy, ldidDylib])))
     }
@@ -166,7 +166,7 @@ struct VPhoneSignStyleTests {
     func `needsAdHocLibraryResign leaves a fat file with an i386 slice alone`() throws {
         let dylib = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
         let ldidDylib = try VPhoneSigner.sign(dylib, options: .init(identifier: "hello-dylib", style: .ldid))
-        let i386 = VPhoneSignFatSliceTests.thin32(CPU_TYPE_X86)
+        let i386 = VPhoneSignFatSliceTests.preservedImage(CPU_TYPE_X86)
         #expect(!VPhoneSigner.needsAdHocLibraryResign(in: VPhoneSignFatSliceTests.fat([i386, ldidDylib])))
     }
 

@@ -10,8 +10,8 @@
 // clean machine the parity gate proved nothing while reporting green. And its
 // corpus was this macOS version's system binaries, which is not a corpus so
 // much as a coincidence — it changes under the suite with every OS update, and
-// most of those files are fat with an x86_64 slice, which `VPhoneSign` now
-// refuses outright (`VPhoneMachOImage.armCPUTypes`). The fixtures beside this
+// most of those files are fat with an x86_64 slice, which `VPhoneSign`
+// preserves without signing. The fixtures beside this
 // file are committed instead: five hand-built Mach-Os covering the shapes that
 // matter, and seven copies of the dylib that ldid has already signed with a
 // real daemon's real entitlements.
