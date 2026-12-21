@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,7 @@ OSStatus SecCodeCopySigningInformation(SecStaticCodeRef code, SecCSFlags flags, 
 extern CFStringRef kSecCodeInfoEntitlementsDict;
 
 // Implemented in GuestSigner.swift using the shared VPhoneSign target.
+extern bool vp_guest_is_universal_archive(const char *path);
 extern char *vp_guest_sign_binary(const char *path, const char *entitlementsPath, const char *certificatePath);
 
 static NSDictionary *vp_info_dictionary_for_app_path(NSString *appPath) {
@@ -45,7 +47,9 @@ static BOOL vp_is_macho_file(NSString *filePath) {
     fread(&magic, sizeof(uint32_t), 1, file);
     fclose(file);
 
-    return magic == FAT_MAGIC || magic == FAT_CIGAM || magic == MH_MAGIC_64 || magic == MH_CIGAM_64;
+    // A universal static library has the same outer magic as a universal executable.
+    if (magic == FAT_CIGAM) return !vp_guest_is_universal_archive(filePath.fileSystemRepresentation);
+    return magic == FAT_MAGIC || magic == MH_MAGIC_64 || magic == MH_CIGAM_64;
 }
 
 static SecStaticCodeRef vp_get_static_code_ref(NSString *binaryPath) {

@@ -2,6 +2,13 @@ import Darwin
 import Foundation
 import VPhoneSign
 
+@_cdecl("vp_guest_is_universal_archive")
+func vpGuestIsUniversalArchive(_ path: UnsafePointer<CChar>) -> Bool {
+    let url = URL(fileURLWithPath: String(cString: path))
+    guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
+    return VPhoneSigner.isUniversalStaticArchive(in: data)
+}
+
 /// vphone prepares each executable's guest entitlements before IcliKit installs it.
 /// Sign them with the same bundled signer used by the host CLI, without a
 /// package-manager supplied ldid executable inside the VM.

@@ -70,6 +70,52 @@ public enum VPhoneSigner {
     /// the CMS blob, which has to be reserved before it can be made.
     static let cmsReservation = 0x3000
 
+    /// The guest's scan for loose code also encounters static libraries.
+    /// Their universal wrapper looks like a Mach-O's, but each slice is an ar archive.
+    public static func isUniversalStaticArchive(in data: Data) -> Bool {
+        guard data.count >= 8, data.bigEndianValue(at: 0) as UInt32 == FAT_MAGIC else { return false }
+        let count = Int(data.bigEndianValue(at: 4) as UInt32)
+        let stride = MemoryLayout<fat_arch>.size
+        guard (1 ..< 20).contains(count), data.holds(8, count * stride) else { return false }
+
+        var ranges: [Range<Int>] = []
+        for index in 0 ..< count {
+            let entry = 8 + index * stride
+            let offset = Int(data.bigEndianValue(at: entry + 8) as UInt32)
+            let length = Int(data.bigEndianValue(at: entry + 12) as UInt32)
+            let alignment = Int(data.bigEndianValue(at: entry + 16) as UInt32)
+            guard offset >= 8 + count * stride, data.holds(offset, length),
+                  alignment <= 30, offset.isMultiple(of: 1 << alignment)
+            else { return false }
+            let range = offset ..< offset + length
+            guard !ranges.contains(where: { $0.overlaps(range) }),
+                  isArchive(data[data.startIndex + range.lowerBound ..< data.startIndex + range.upperBound])
+            else { return false }
+            ranges.append(range)
+        }
+        return true
+    }
+
+    /// Walk member boundaries so a truncated archive or a stray magic string
+    /// cannot exempt a file from the normal Mach-O checks.
+    private static func isArchive(_ slice: Data) -> Bool {
+        let magic = "!<arch>\n".utf8
+        guard slice.starts(with: magic), slice.count > magic.count else { return false }
+        var cursor = slice.startIndex + magic.count
+        while cursor < slice.endIndex {
+            // Each 60-byte ar header ends in a decimal byte count and "`\n".
+            guard slice.endIndex - cursor >= 60,
+                  slice[cursor + 58] == 0x60, slice[cursor + 59] == 0x0A
+            else { return false }
+            let field = slice[cursor + 48 ..< cursor + 58]
+            let digits = field.prefix { (48 ... 57).contains($0) }
+            guard !digits.isEmpty, field.dropFirst(digits.count).allSatisfy({ $0 == 32 }) else { return false }
+            let size = digits.reduce(0) { $0 * 10 + Int($1 - 48) }
+            cursor += 60 + size.aligned(to: 2)
+        }
+        return cursor == slice.endIndex
+    }
+
     // MARK: Signing
 
     /// Signs the file in place, keeping its mode.

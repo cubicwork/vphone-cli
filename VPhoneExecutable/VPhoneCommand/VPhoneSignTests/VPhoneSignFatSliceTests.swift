@@ -81,6 +81,37 @@ struct VPhoneSignFatSliceTests {
     }
 
     @Test
+    func `only complete universal static libraries are skipped by the guest scan`() throws {
+        // A symbol-free ar member, with an odd-sized payload and its padding byte.
+        let member = Data("sample.o/       0           0     0     100644  3         `\nabc\n".utf8)
+        let archive = Data("!<arch>\n".utf8) + member
+        let input = Self.universalLibrary(archive, archive)
+        #expect(VPhoneSigner.isUniversalStaticArchive(in: input))
+        #expect(VPhoneSigner.isUniversalStaticArchive(in: (Data([0]) + input).dropFirst()))
+        // Explicit signing still rejects archives, including declared executables.
+        #expect(throws: VPhoneSignError.self) {
+            try VPhoneSigner.sign(input, options: .init(identifier: "archive"))
+        }
+
+        let arm64 = try Data(contentsOf: VPhoneSignFixtures.url("hello-arm64"))
+        let legacy = Self.preservedImage(CPU_TYPE_ARM)
+        for other in [arm64, archive.dropLast(2), Data("!<arch>\n".utf8), Data()] {
+            #expect(!VPhoneSigner.isUniversalStaticArchive(in: Self.universalLibrary(archive, other)))
+        }
+        #expect(!VPhoneSigner.isUniversalStaticArchive(in: Self.universalLibrary(legacy, archive)))
+        #expect(!VPhoneSigner.isUniversalStaticArchive(in: Self.fat([legacy, arm64])))
+        #expect(!VPhoneSigner.isUniversalStaticArchive(in: arm64))
+        for length in [0, 7, 8, 47, input.count - 1] {
+            #expect(!VPhoneSigner.isUniversalStaticArchive(in: input.prefix(length)))
+        }
+        for (offset, value): (Int, UInt32) in [(4, 0), (4, .max), (16, 8), (36, 48), (40, .max), (44, 31)] {
+            var malformed = input
+            malformed.replaceSubrange(offset ..< offset + 4, with: Self.bigEndianBytes(value))
+            #expect(!VPhoneSigner.isUniversalStaticArchive(in: malformed))
+        }
+    }
+
+    @Test
     func `a fat file mixing only armv7 and arm64_32 slices is refused`() {
         Self.expectUnsupported(Self.fat([Self.preservedImage(CPU_TYPE_ARM), Self.preservedImage(CPU_TYPE_ARM64_32)]))
     }
@@ -142,6 +173,18 @@ struct VPhoneSignFatSliceTests {
     }
 
     // MARK: - Container fixtures
+
+    private static func universalLibrary(_ arm: Data, _ arm64: Data) -> Data {
+        var header = Data()
+        for field: UInt32 in [
+            FAT_MAGIC, 2,
+            UInt32(CPU_TYPE_ARM), UInt32(CPU_SUBTYPE_ARM_V7), 48, UInt32(arm.count), 2,
+            UInt32(CPU_TYPE_ARM64), 0, UInt32(48 + arm.count), UInt32(arm64.count), 2,
+        ] {
+            header.appendBigEndian(field)
+        }
+        return header + arm + arm64
+    }
 
     /// A synthetic image with an opaque old signature to
     /// preserve. It is never signed or executed; the retained arm64 is a real
