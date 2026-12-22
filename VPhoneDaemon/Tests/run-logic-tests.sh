@@ -25,6 +25,7 @@ trap '/bin/rm -rf "$temporary"' EXIT
     "$daemon/Daemon/GuestServiceProfile.swift" \
     "$daemon/Daemon/GuestFirstBootSettle.swift" \
     "$daemon/Daemon/GuestDeviceNameRule.swift" \
+    "$daemon/Daemon/GuestInstallExtensions.swift" \
     "$daemon/Daemon/GuestPointerScroll.swift" \
     "$daemon/Daemon/GuestBootstrapProgram.swift" \
     "$daemon/Daemon/GuestProcessSpawnPolicy.swift" \

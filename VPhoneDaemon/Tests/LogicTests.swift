@@ -51,6 +51,7 @@ enum LogicTests {
         settleVerdicts()
         dataMigrationRecord()
         deviceNameRule()
+        do { try notificationServices() } catch { expect(false, "notification services threw \(error)") }
         pointerScroll()
         processSpawnPolicy()
         bootstrapProgramLookup()
@@ -76,6 +77,45 @@ enum LogicTests {
         accessibilityRequests()
         print("\(checks) checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
+    }
+
+    static func notificationServices() throws {
+        let files = FileManager.default
+        let stage = files.temporaryDirectory.appendingPathComponent("vphone-extensions-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: stage) }
+        let app = stage.appendingPathComponent("Example.app")
+        let plugIns = app.appendingPathComponent("PlugIns")
+        let owner = "com.example.app"
+        let notification = "com.apple.usernotifications.service"
+        func writeInfo(_ bundle: URL, _ metadata: [String: Any]) throws {
+            try files.createDirectory(at: bundle, withIntermediateDirectories: true)
+            let data = try PropertyListSerialization.data(fromPropertyList: metadata, format: .binary, options: 0)
+            try data.write(to: bundle.appendingPathComponent("Info.plist"))
+        }
+        try writeInfo(app, ["CFBundleIdentifier": owner])
+        try expectEqual(GuestInstallExtensions.setAsideConflictingNotificationServices(in: app), [])
+        for (name, id, point) in [
+            ("Conflict.appex", owner, notification),
+            ("Valid.appex", owner + ".push", notification),
+            ("Unrelated.appex", "other.app.push", notification),
+            ("Widget.appex", owner, "com.apple.widgetkit-extension"),
+            ("Resource.bundle", owner, notification),
+        ] {
+            try writeInfo(plugIns.appendingPathComponent(name), [
+                "CFBundleIdentifier": id, "CFBundlePackageType": "XPC!",
+                "NSExtension": ["NSExtensionPointIdentifier": point],
+            ])
+        }
+        let skipped = try GuestInstallExtensions.setAsideConflictingNotificationServices(in: app)
+        expectEqual(skipped, ["Conflict.appex"])
+        try expectEqual(files.contentsOfDirectory(atPath: plugIns.path).sorted(),
+                        ["Resource.bundle", "Unrelated.appex", "Valid.appex", "Widget.appex"])
+        try expectEqual(GuestInstallExtensions.setAsideConflictingNotificationServices(in: app), [])
+        let alias = stage.appendingPathComponent("Alias.appex")
+        try files.moveItem(at: plugIns.appendingPathComponent("Resource.bundle"), to: alias)
+        try files.createSymbolicLink(at: plugIns.appendingPathComponent("Alias.appex"), withDestinationURL: alias)
+        try expectEqual(GuestInstallExtensions.setAsideConflictingNotificationServices(in: app), [])
+        expect(files.fileExists(atPath: alias.path), "symlink target stays intact")
     }
 
     /// The completed-bootstrap record and its conversion from earlier JSON.

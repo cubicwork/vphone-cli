@@ -330,11 +330,21 @@ enum GuestAPI {
                     try? FileManager.default.removeItem(atPath: certificate)
                 }
             }
+            var skippedServices: [String] = []
             var result = try installIPAInContainer(path, registration: registration) { app in
+                if registration == .user && certificate.isEmpty {
+                    skippedServices = try GuestInstallExtensions.setAsideConflictingNotificationServices(
+                        in: URL(fileURLWithPath: app),
+                    )
+                }
                 try signAppForInstall(app, certificate: certificate)
             }
             let id = result["bundle_id"] as? String ?? "app"
-            result["msg"] = "Installed \(id) as a \(registration.rawValue) app."
+            var message = "Installed \(id) as a \(registration.rawValue) app."
+            if !skippedServices.isEmpty {
+                message += " Skipped notification services with the app's bundle ID: " + skippedServices.joined(separator: ", ")
+            }
+            result["msg"] = message
             return result
         case .bootstrapInstall:
             let layout = try string(params, "layout")
