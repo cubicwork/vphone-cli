@@ -24,7 +24,7 @@ OSStatus SecCodeCopySigningInformation(SecStaticCodeRef code, SecCSFlags flags, 
 extern CFStringRef kSecCodeInfoEntitlementsDict;
 
 // Implemented in GuestSigner.swift using the shared VPhoneSign target.
-extern bool vp_guest_is_universal_archive(const char *path);
+extern bool vp_guest_is_loose_signing_resource(const char *path);
 extern char *vp_guest_sign_binary(const char *path, const char *entitlementsPath, const char *certificatePath);
 
 static NSDictionary *vp_info_dictionary_for_app_path(NSString *appPath) {
@@ -43,12 +43,17 @@ static BOOL vp_is_macho_file(NSString *filePath) {
     FILE *file = fopen(filePath.fileSystemRepresentation, "r");
     if (!file) return NO;
 
-    uint32_t magic = 0;
-    fread(&magic, sizeof(uint32_t), 1, file);
+    struct mach_header_64 header = {0};
+    size_t bytes = fread(&header, 1, sizeof(header), file);
     fclose(file);
 
-    // A universal static library has the same outer magic as a universal executable.
-    if (magic == FAT_CIGAM) return !vp_guest_is_universal_archive(filePath.fileSystemRepresentation);
+    if (bytes < sizeof(header.magic)) return NO;
+    uint32_t magic = header.magic;
+    // Avoid mapping ordinary ARM64 executables and libraries a second time.
+    if (magic == FAT_CIGAM || (magic == MH_MAGIC_64 &&
+        (header.filetype == MH_OBJECT || header.cputype == CPU_TYPE_X86_64))) {
+        return !vp_guest_is_loose_signing_resource(filePath.fileSystemRepresentation);
+    }
     return magic == FAT_MAGIC || magic == MH_MAGIC_64 || magic == MH_CIGAM_64;
 }
 

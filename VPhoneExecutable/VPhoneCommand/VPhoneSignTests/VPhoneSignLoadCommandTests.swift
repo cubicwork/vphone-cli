@@ -5,6 +5,77 @@ import Testing
 
 @Suite("LC_LOAD_DYLIB alignment")
 struct VPhoneSignLoadCommandTests {
+    @Test
+    func `only loose objects and macOS Intel tools are skipped`() throws {
+        let header = MemoryLayout<mach_header_64>.size
+        let segment = MemoryLayout<segment_command_64>.size
+        let build = header + segment
+        var tool = Data(count: build + MemoryLayout<build_version_command>.size)
+        tool.storeLittleEndian(MH_MAGIC_64, at: 0)
+        tool.storeLittleEndian(CPU_TYPE_X86_64, at: 4)
+        tool.storeLittleEndian(UInt32(MH_EXECUTE), at: 12)
+        tool.storeLittleEndian(UInt32(2), at: 16)
+        tool.storeLittleEndian(UInt32(tool.count - header), at: 20)
+        tool.storeLittleEndian(UInt32(LC_SEGMENT_64), at: header)
+        tool.storeLittleEndian(UInt32(segment), at: header + 4)
+        tool.storeLittleEndian(UInt32(LC_BUILD_VERSION), at: build)
+        tool.storeLittleEndian(UInt32(tool.count - build), at: build + 4)
+        tool.storeLittleEndian(UInt32(PLATFORM_MACOS), at: build + 8)
+
+        var simulator = tool
+        simulator.storeLittleEndian(UInt32(PLATFORM_IOSSIMULATOR), at: build + 8)
+        var arm = tool
+        arm.storeLittleEndian(CPU_TYPE_ARM64, at: 4)
+        var object = arm
+        object.storeLittleEndian(UInt32(MH_OBJECT), at: 12)
+        object.storeLittleEndian(UInt32(PLATFORM_IOS), at: build + 8)
+        for input in [tool, object] {
+            #expect(VPhoneSigner.isLooseSigningResource(in: input))
+            #expect(VPhoneSigner.isLooseSigningResource(in: (Data([0]) + input).dropFirst()))
+            #expect(!VPhoneSigner.isLooseSigningResource(in: input.dropLast()))
+            #expect(throws: VPhoneSignError.self) {
+                try VPhoneSigner.sign(input, options: .init(identifier: "main"))
+            }
+        }
+        var malformed = tool
+        malformed.storeLittleEndian(UInt32.max, at: build + 20)
+        var library = tool
+        library.storeLittleEndian(UInt32(MH_DYLIB), at: 12)
+        var named = object
+        named[header + 8] = 65
+        for input in [arm, simulator, malformed, library, named] {
+            #expect(!VPhoneSigner.isLooseSigningResource(in: input))
+        }
+    }
+
+    @Test
+    func `only a zero block inside linkedit may follow a signature`() throws {
+        let data = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
+        let options = VPhoneSignOptions(identifier: "padded", mergesExisting: true)
+        let signed = try VPhoneSigner.sign(data, options: options)
+        let parsed = try VPhoneMachOImage(file: signed, range: 0 ..< signed.count)
+        let linkedit = try #require(parsed.segments.first { $0.name == "__LINKEDIT" })
+        let signature = try #require(parsed.signature)
+        let fileSize = MemoryLayout<mach_header_64>.size + linkedit.commandOffset + 48
+        var padded = signed + Data(count: 16)
+        padded.storeLittleEndian(linkedit.fileSize + 16, at: fileSize)
+        #expect(try VPhoneSigner.sign(padded, options: options) == signed)
+        #expect(try VPhoneSigner.identifier(in: padded) == "padded")
+        #expect(VPhoneSigner.needsAdHocLibraryResign(in: padded))
+        var dirty = padded
+        dirty[signed.count] = 1
+        var tooLong = padded + Data([0])
+        tooLong.storeLittleEndian(linkedit.fileSize + 17, at: fileSize)
+        var invalidBlob = padded
+        invalidBlob[signature.dataOffset] = 0
+        for input in [dirty, tooLong, invalidBlob, signed + Data(count: 16)] {
+            #expect(throws: VPhoneSignError.self) {
+                try VPhoneSigner.sign(input, options: options)
+            }
+            #expect(!VPhoneSigner.needsAdHocLibraryResign(in: input))
+        }
+    }
+
     // Grow the existing dependency into header padding, keeping all section
     // offsets fixed. The following commands immediately follow the declared size.
     private func fixture(size: Int) throws -> (data: Data, start: Int) {

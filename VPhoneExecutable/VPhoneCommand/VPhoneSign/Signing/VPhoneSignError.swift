@@ -10,7 +10,7 @@ public enum VPhoneSignError: Error, Equatable, CustomStringConvertible {
     /// A header, an architecture, a load command or the old signature points
     /// outside the file.
     case malformed(String)
-    /// A slice this signer cannot sign. Legacy ARM, arm64_32 and x86_64
+    /// A slice this signer cannot sign. Legacy ARM, arm64_32, i386 and x86_64
     /// are preserved only in fat files containing a supported ARM64 slice.
     case unsupportedSlice(String)
     /// The longer load commands do not fit in front of the first section,

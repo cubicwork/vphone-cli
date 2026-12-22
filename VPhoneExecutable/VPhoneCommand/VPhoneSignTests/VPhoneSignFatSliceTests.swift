@@ -21,12 +21,13 @@ struct VPhoneSignFatSliceTests {
         var image: Data { VPhoneSignFatSliceTests.preservedImage(cpuType) }
     }
 
-    static let preservedCPUTypes = [CPU_TYPE_ARM, CPU_TYPE_ARM64_32, CPU_TYPE_X86_64]
+    static let preservedCPUTypes = [CPU_TYPE_ARM, CPU_TYPE_ARM64_32, CPU_TYPE_X86, CPU_TYPE_X86_64]
 
     static let cases = preservedCPUTypes.flatMap { cpu in
         let name = switch cpu {
         case CPU_TYPE_ARM: "armv7"
         case CPU_TYPE_ARM64_32: "arm64_32"
+        case CPU_TYPE_X86: "i386"
         default: "x86_64"
         }
         return [false, true].map { Case(name: name, cpuType: cpu, preservedFirst: $0) }
@@ -86,6 +87,7 @@ struct VPhoneSignFatSliceTests {
         let member = Data("sample.o/       0           0     0     100644  3         `\nabc\n".utf8)
         let archive = Data("!<arch>\n".utf8) + member
         let input = Self.universalLibrary(archive, archive)
+        #expect(VPhoneSigner.isLooseSigningResource(in: input))
         #expect(VPhoneSigner.isUniversalStaticArchive(in: input))
         #expect(VPhoneSigner.isUniversalStaticArchive(in: (Data([0]) + input).dropFirst()))
         // Explicit signing still rejects archives, including declared executables.
@@ -117,9 +119,9 @@ struct VPhoneSignFatSliceTests {
     }
 
     @Test
-    func `a 32-bit x86 slice in a fat file is refused as unsupported`() throws {
+    func `a 32-bit PowerPC slice in a fat file is refused as unsupported`() throws {
         let arm64 = try Data(contentsOf: VPhoneSignFixtures.url("hello-arm64"))
-        Self.expectUnsupported(Self.fat([Self.preservedImage(CPU_TYPE_X86), arm64]))
+        Self.expectUnsupported(Self.fat([Self.preservedImage(CPU_TYPE_POWERPC), arm64]))
     }
 
     @Test(arguments: VPhoneSignFatSliceTests.preservedCPUTypes)
@@ -138,7 +140,7 @@ struct VPhoneSignFatSliceTests {
         let arm64 = try Data(contentsOf: VPhoneSignFixtures.url("hello-arm64"))
         let legacy = Self.preservedImage(cpuType)
         var wrongCPU = legacy
-        wrongCPU.storeLittleEndian(UInt32(CPU_TYPE_X86), at: 4)
+        wrongCPU.storeLittleEndian(UInt32(CPU_TYPE_POWERPC), at: 4)
         var wrongMagic = legacy
         wrongMagic.storeLittleEndian(cpuType == CPU_TYPE_X86_64 ? MH_MAGIC : MH_MAGIC_64, at: 0)
         var badCommands = legacy

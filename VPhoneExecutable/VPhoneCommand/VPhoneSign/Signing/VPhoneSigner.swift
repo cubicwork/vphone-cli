@@ -70,6 +70,10 @@ public enum VPhoneSigner {
     /// the CMS blob, which has to be reserved before it can be made.
     static let cmsReservation = 0x3000
 
+    public static func isLooseSigningResource(in data: Data) -> Bool {
+        isUniversalStaticArchive(in: data) || VPhoneMachOImage.isLooseBuildArtifact(in: data)
+    }
+
     /// The guest's scan for loose code also encounters static libraries.
     /// Their universal wrapper looks like a Mach-O's, but each slice is an ar archive.
     public static func isUniversalStaticArchive(in data: Data) -> Bool {
@@ -157,7 +161,7 @@ public enum VPhoneSigner {
 
     /// Signs `data`. `options.identifier` must be set; the file-based entry
     /// point fills it in from the name. In universal binaries only ARM64
-    /// slices are signed. Legacy ARM, arm64_32 and x86_64 are preserved.
+    /// slices are signed. Legacy ARM, arm64_32, i386 and x86_64 are preserved.
     public static func sign(_ data: Data, options: VPhoneSignOptions) throws -> Data {
         guard let identifier = options.identifier else {
             throw VPhoneSignError.signingFailed("no identifier, and no file name to take one from")
@@ -324,7 +328,7 @@ public enum VPhoneSigner {
             guard headerSize + commandsSize <= range.count else { return false }
 
             var signature: (offset: Int, size: Int)?
-            var hasLinkedit = false
+            var linkedit: (offset: UInt64, size: UInt64)?
             var cursor = 0
             for _ in 0 ..< commandCount {
                 guard cursor + 8 <= commandsSize else { return false }
@@ -343,16 +347,20 @@ public enum VPhoneSigner {
                     let segName = data[data.startIndex + start + 8 ..< data.startIndex + start + 24]
                         .prefix { $0 != 0 }
                     if segName.elementsEqual("__LINKEDIT".utf8) {
-                        hasLinkedit = true
+                        linkedit = (data.littleEndianValue(at: start + 40), data.littleEndianValue(at: start + 48))
                     }
                 }
                 cursor += size
             }
-            guard hasLinkedit else { return false }
+            guard let linkedit else { return false }
             guard let signature else { return true }
             guard signature.offset >= 0, signature.size >= 0,
                   signature.offset <= range.count, signature.size <= range.count - signature.offset,
-                  signature.offset + signature.size == range.count
+                  signature.offset + signature.size == range.count || VPhoneMachOImage.hasSignaturePadding(
+                      in: data[data.startIndex + base ..< data.startIndex + range.upperBound],
+                      offset: signature.offset, size: signature.size,
+                      linkeditOffset: linkedit.offset, linkeditSize: linkedit.size,
+                  )
             else { return false }
             let blobStart = data.startIndex + base + signature.offset
             let blob = data[blobStart ..< blobStart + signature.size]

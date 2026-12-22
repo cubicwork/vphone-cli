@@ -2,11 +2,11 @@ import Darwin
 import Foundation
 import VPhoneSign
 
-@_cdecl("vp_guest_is_universal_archive")
-func vpGuestIsUniversalArchive(_ path: UnsafePointer<CChar>) -> Bool {
+@_cdecl("vp_guest_is_loose_signing_resource")
+func vpGuestIsLooseSigningResource(_ path: UnsafePointer<CChar>) -> Bool {
     let url = URL(fileURLWithPath: String(cString: path))
     guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
-    return VPhoneSigner.isUniversalStaticArchive(in: data)
+    return VPhoneSigner.isLooseSigningResource(in: data)
 }
 
 /// vphone prepares each executable's guest entitlements before IcliKit installs it.

@@ -56,7 +56,7 @@ struct VPhoneMachOImage {
     static let armCPUTypes: Set<cpu_type_t> = [CPU_TYPE_ARM64]
     /// Universal binaries may also carry legacy ARM, Watch or Intel code.
     /// Keep these bytes intact when there is an ARM64 slice to sign.
-    static let preservedCPUTypes: Set<cpu_type_t> = [CPU_TYPE_ARM, CPU_TYPE_ARM64_32, CPU_TYPE_X86_64]
+    static let preservedCPUTypes: Set<cpu_type_t> = [CPU_TYPE_ARM, CPU_TYPE_ARM64_32, CPU_TYPE_X86, CPU_TYPE_X86_64]
 
     /// Some IPAs use 4-byte alignment for LC_LOAD_DYLIB in an ARM64 image.
     /// Read the original command boundaries and pad only when rebuilding.
@@ -73,6 +73,63 @@ struct VPhoneMachOImage {
         let path = data[base + name ..< base + size]
         guard let end = path.firstIndex(of: 0), end > path.startIndex else { return false }
         return path[end...].allSatisfy { $0 == 0 }
+    }
+
+    /// Only the guest's loose-file pass may ignore build products. Declared
+    /// executables and explicit sign requests still go through the strict parser.
+    static func isLooseBuildArtifact(in data: Data) -> Bool {
+        guard data.count >= headerSize, data.littleEndianValue(at: 0) as UInt32 == MH_MAGIC_64 else { return false }
+        let cpu: Int32 = data.littleEndianValue(at: 4)
+        let type: UInt32 = data.littleEndianValue(at: 12)
+        let object = type == UInt32(MH_OBJECT)
+        guard object || (type == UInt32(MH_EXECUTE) && cpu == CPU_TYPE_X86_64) else { return false }
+
+        let count: UInt32 = data.littleEndianValue(at: 16)
+        let end = headerSize + Int(data.littleEndianValue(at: 20) as UInt32)
+        guard end <= data.count else { return false }
+        var cursor = headerSize
+        var hasSegment = false
+        var macOS = false
+        for _ in 0 ..< count {
+            guard cursor + 8 <= end else { return false }
+            let command: UInt32 = data.littleEndianValue(at: cursor)
+            let size = Int(data.littleEndianValue(at: cursor + 4) as UInt32)
+            guard canReadCommand(command, size: size, in: data, at: cursor, remaining: end - cursor) else { return false }
+            switch command {
+            case UInt32(LC_SEGMENT_64):
+                guard let segment = try? segment(in: data, at: cursor, commandOffset: cursor - headerSize, size: size),
+                      !object || segment.name.isEmpty else { return false }
+                hasSegment = true
+            case UInt32(LC_BUILD_VERSION) where !object:
+                guard !macOS, size >= MemoryLayout<build_version_command>.size,
+                      data.littleEndianValue(at: cursor + 8) as UInt32 == UInt32(PLATFORM_MACOS),
+                      size == MemoryLayout<build_version_command>.size
+                          + Int(data.littleEndianValue(at: cursor + 20) as UInt32) * MemoryLayout<build_tool_version>.size
+                else { return false }
+                macOS = true
+            case UInt32(LC_VERSION_MIN_IPHONEOS), UInt32(LC_VERSION_MIN_TVOS), UInt32(LC_VERSION_MIN_WATCHOS):
+                if !object { return false }
+            case UInt32(LC_CODE_SIGNATURE) where object:
+                return false
+            default:
+                break
+            }
+            cursor += size
+        }
+        return cursor == end && hasSegment && (object || macOS)
+    }
+
+    /// Some producers leave one zero block outside LC_CODE_SIGNATURE but
+    /// inside __LINKEDIT. Never discard arbitrary bytes after a signature.
+    static func hasSignaturePadding(
+        in image: Data, offset: Int, size: Int, linkeditOffset: UInt64, linkeditSize: UInt64,
+    ) -> Bool {
+        guard size >= 12, image.holds(offset, size), image.count - offset - size == 16,
+              linkeditOffset <= UInt64(offset), linkeditSize == UInt64(image.count) - linkeditOffset,
+              image.bigEndianValue(at: offset) as UInt32 == 0xFADE_0CC0
+        else { return false }
+        let length = Int(image.bigEndianValue(at: offset + 4) as UInt32)
+        return (12 ... size).contains(length) && image.suffix(16).allSatisfy { $0 == 0 }
     }
 
     init(file: Data, range: Range<Int>) throws {
@@ -167,10 +224,15 @@ struct VPhoneMachOImage {
             guard image.holds(signature.1, signature.2) else {
                 throw VPhoneSignError.malformed("the existing signature runs past the end of the slice")
             }
-            guard signature.1 + signature.2 == image.count else {
-                // ldid rewrites the file from the old signature's offset on,
-                // so anything after it would be dropped without notice
-                throw VPhoneSignError.malformed("the existing signature does not end the slice")
+            if signature.1 + signature.2 != image.count {
+                guard let linkedit = segments.first(where: { $0.name == Self.linkedit }),
+                      Self.hasSignaturePadding(
+                          in: image, offset: signature.1, size: signature.2,
+                          linkeditOffset: linkedit.fileOffset, linkeditSize: linkedit.fileSize,
+                      )
+                else {
+                    throw VPhoneSignError.malformed("the existing signature does not end the slice")
+                }
             }
         }
         guard segments.contains(where: { $0.name == Self.linkedit }) else {
@@ -262,7 +324,7 @@ struct VPhoneMachOImage {
 
     /// A 16-byte name field, which is NUL-padded and need not be terminated.
     private static func name(in image: Data, at offset: Int) -> String {
-        String(decoding: image[offset ..< offset + 16].prefix { $0 != 0 }, as: UTF8.self)
+        String(decoding: image[image.startIndex + offset ..< image.startIndex + offset + 16].prefix { $0 != 0 }, as: UTF8.self)
     }
 
     // MARK: Facts the signer asks for

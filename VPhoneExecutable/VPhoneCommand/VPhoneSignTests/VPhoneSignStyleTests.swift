@@ -163,11 +163,10 @@ struct VPhoneSignStyleTests {
     }
 
     @Test
-    func `needsAdHocLibraryResign leaves a fat file with an i386 slice alone`() throws {
-        let dylib = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
-        let ldidDylib = try VPhoneSigner.sign(dylib, options: .init(identifier: "hello-dylib", style: .ldid))
+    func `needsAdHocLibraryResign leaves an Intel-only fat file alone`() throws {
+        let intel64 = VPhoneSignFatSliceTests.preservedImage(CPU_TYPE_X86_64)
         let i386 = VPhoneSignFatSliceTests.preservedImage(CPU_TYPE_X86)
-        #expect(!VPhoneSigner.needsAdHocLibraryResign(in: VPhoneSignFatSliceTests.fat([i386, ldidDylib])))
+        #expect(!VPhoneSigner.needsAdHocLibraryResign(in: VPhoneSignFatSliceTests.fat([i386, intel64])))
     }
 
     @Test
