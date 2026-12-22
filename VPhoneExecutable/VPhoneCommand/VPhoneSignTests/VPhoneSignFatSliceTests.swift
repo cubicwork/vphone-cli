@@ -82,6 +82,64 @@ struct VPhoneSignFatSliceTests {
     }
 
     @Test
+    func `only an empty Intel resource bundle can be preserved in the declared bundle pass`() throws {
+        let header = MemoryLayout<mach_header_64>.size
+        let segment = MemoryLayout<segment_command_64>.size
+        let section = MemoryLayout<section_64>.size
+        let code = header + segment
+        let constants = code + section
+        let linkedit = constants + section
+        let payload = linkedit + segment
+        var stub = Data(count: payload + 16)
+        stub.storeLittleEndian(MH_MAGIC_64, at: 0)
+        stub.storeLittleEndian(CPU_TYPE_X86_64, at: 4)
+        stub.storeLittleEndian(UInt32(CPU_SUBTYPE_X86_64_ALL), at: 8)
+        stub.storeLittleEndian(UInt32(MH_BUNDLE), at: 12)
+        stub.storeLittleEndian(UInt32(2), at: 16)
+        stub.storeLittleEndian(UInt32(payload - header), at: 20)
+        for (start, name) in [(header + 8, "__TEXT"), (code, "__text"), (constants, "__const"), (linkedit + 8, "__LINKEDIT")] {
+            stub.replaceSubrange(start ..< start + name.utf8.count, with: name.utf8)
+        }
+        for start in [header, linkedit] {
+            stub.storeLittleEndian(UInt32(LC_SEGMENT_64), at: start)
+        }
+        stub.storeLittleEndian(UInt32(linkedit - header), at: header + 4)
+        stub.storeLittleEndian(UInt64(payload + 8), at: header + 48)
+        stub.storeLittleEndian(UInt32(2), at: header + 64)
+        stub.storeLittleEndian(UInt32(payload), at: code + 48)
+        stub.storeLittleEndian(UInt64(8), at: constants + 40)
+        stub.storeLittleEndian(UInt32(payload), at: constants + 48)
+        stub.storeLittleEndian(UInt32(segment), at: linkedit + 4)
+        stub.storeLittleEndian(UInt64(payload + 8), at: linkedit + 40)
+        stub.storeLittleEndian(UInt64(8), at: linkedit + 48)
+
+        for input in [stub, Self.fat([stub])] {
+            #expect(VPhoneSigner.isEmptyIntelResourceBundle(in: input))
+            #expect(VPhoneSigner.isEmptyIntelResourceBundle(in: (Data([0]) + input).dropFirst()))
+            #expect(!VPhoneSigner.isLooseSigningResource(in: input))
+            #expect(!VPhoneSigner.isEmptyIntelResourceBundle(in: input.dropLast()))
+            Self.expectUnsupported(input)
+        }
+        let arm = try Data(contentsOf: VPhoneSignFixtures.url("hello-arm64"))
+        #expect(!VPhoneSigner.isEmptyIntelResourceBundle(in: Self.fat([stub, arm])))
+        for (offset, value): (Int, UInt32) in [
+            (4, UInt32(CPU_TYPE_ARM64)), (12, UInt32(MH_EXECUTE)), (12, UInt32(MH_DYLIB)),
+            (header + 4, 0), (header + 64, .max), (code + 40, 1), (constants + 40, 9), (constants + 64, 0x400),
+            (linkedit + 60, UInt32(VM_PROT_EXECUTE)), (linkedit + 48, .max),
+        ] {
+            var invalid = stub
+            invalid.storeLittleEndian(value, at: offset)
+            #expect(!VPhoneSigner.isEmptyIntelResourceBundle(in: invalid))
+            #expect(!VPhoneSigner.isEmptyIntelResourceBundle(in: Self.fat([invalid])))
+        }
+        for index in [8, 12, 16, 20, 24] {
+            var invalid = Self.fat([stub])
+            invalid[index] = 0xFF
+            #expect(!VPhoneSigner.isEmptyIntelResourceBundle(in: invalid))
+        }
+    }
+
+    @Test
     func `only complete universal static libraries are skipped by the guest scan`() throws {
         // A symbol-free ar member, with an odd-sized payload and its padding byte.
         let member = Data("sample.o/       0           0     0     100644  3         `\nabc\n".utf8)

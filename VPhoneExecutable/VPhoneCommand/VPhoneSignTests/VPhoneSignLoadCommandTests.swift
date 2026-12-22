@@ -49,7 +49,7 @@ struct VPhoneSignLoadCommandTests {
     }
 
     @Test
-    func `only a zero block inside linkedit may follow a signature`() throws {
+    func `only short even zero padding inside linkedit may follow a signature`() throws {
         let data = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
         let options = VPhoneSignOptions(identifier: "padded", mergesExisting: true)
         let signed = try VPhoneSigner.sign(data, options: options)
@@ -57,18 +57,22 @@ struct VPhoneSignLoadCommandTests {
         let linkedit = try #require(parsed.segments.first { $0.name == "__LINKEDIT" })
         let signature = try #require(parsed.signature)
         let fileSize = MemoryLayout<mach_header_64>.size + linkedit.commandOffset + 48
-        var padded = signed + Data(count: 16)
-        padded.storeLittleEndian(linkedit.fileSize + 16, at: fileSize)
-        #expect(try VPhoneSigner.sign(padded, options: options) == signed)
-        #expect(try VPhoneSigner.identifier(in: padded) == "padded")
-        #expect(VPhoneSigner.needsAdHocLibraryResign(in: padded))
-        var dirty = padded
+        func padded(_ count: Int) -> Data {
+            var result = signed + Data(count: count)
+            result.storeLittleEndian(linkedit.fileSize + UInt64(count), at: fileSize)
+            return result
+        }
+        for count in stride(from: 4, through: 22, by: 2) {
+            let input = padded(count)
+            #expect(try VPhoneSigner.sign(input, options: options) == signed)
+            #expect(try VPhoneSigner.identifier(in: input) == "padded")
+            #expect(VPhoneSigner.needsAdHocLibraryResign(in: input))
+        }
+        var dirty = padded(22)
         dirty[signed.count] = 1
-        var tooLong = padded + Data([0])
-        tooLong.storeLittleEndian(linkedit.fileSize + 17, at: fileSize)
-        var invalidBlob = padded
+        var invalidBlob = padded(16)
         invalidBlob[signature.dataOffset] = 0
-        for input in [dirty, tooLong, invalidBlob, signed + Data(count: 16)] {
+        for input in [dirty, padded(2), padded(17), padded(24), invalidBlob, signed + Data(count: 16)] {
             #expect(throws: VPhoneSignError.self) {
                 try VPhoneSigner.sign(input, options: options)
             }

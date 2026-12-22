@@ -119,17 +119,79 @@ struct VPhoneMachOImage {
         return cursor == end && hasSegment && (object || macOS)
     }
 
-    /// Some producers leave one zero block outside LC_CODE_SIGNATURE but
-    /// inside __LINKEDIT. Never discard arbitrary bytes after a signature.
+    /// Older resource bundles sometimes declare a simulator-only placeholder.
+    /// Inspect its layout without making Intel images signable.
+    static func isEmptyIntelBundle(in file: Data) -> Bool {
+        guard file.count >= headerSize else { return false }
+        var image = file
+        if file.bigEndianValue(at: 0) as UInt32 == FAT_MAGIC {
+            let offset = Int(file.bigEndianValue(at: 16) as UInt32)
+            let length = Int(file.bigEndianValue(at: 20) as UInt32)
+            let align = Int(file.bigEndianValue(at: 24) as UInt32)
+            guard file.bigEndianValue(at: 4) as UInt32 == 1,
+                  file.bigEndianValue(at: 8) as Int32 == CPU_TYPE_X86_64,
+                  offset >= 8 + MemoryLayout<fat_arch>.size, align <= 30, offset.isMultiple(of: 1 << align),
+                  length >= headerSize, offset + length == file.count,
+                  (file.bigEndianValue(at: 12) as UInt32) == (file.littleEndianValue(at: offset + 8) as UInt32)
+            else { return false }
+            image = file.dropFirst(offset)
+        }
+        guard image.littleEndianValue(at: 0) as UInt32 == MH_MAGIC_64,
+              image.littleEndianValue(at: 4) as Int32 == CPU_TYPE_X86_64,
+              image.littleEndianValue(at: 12) as UInt32 == UInt32(MH_BUNDLE)
+        else { return false }
+        let end = headerSize + Int(image.littleEndianValue(at: 20) as UInt32)
+        guard end <= image.count else { return false }
+        var cursor = headerSize
+        var textSize: UInt64?
+        var hasLinkedit = false
+        for _ in 0 ..< (image.littleEndianValue(at: 16) as UInt32) {
+            guard cursor + 8 <= end else { return false }
+            let command: UInt32 = image.littleEndianValue(at: cursor)
+            let size = Int(image.littleEndianValue(at: cursor + 4) as UInt32)
+            guard canReadCommand(command, size: size, in: image, at: cursor, remaining: end - cursor) else { return false }
+            if command == UInt32(LC_SEGMENT_64) {
+                guard let part = try? segment(in: image, at: cursor, commandOffset: cursor - headerSize, size: size),
+                      size == MemoryLayout<segment_command_64>.size + part.sections.count * MemoryLayout<section_64>.size
+                else { return false }
+                switch part.name {
+                case "__TEXT":
+                    guard textSize == nil, part.fileOffset == 0, part.sections.count == 2 else { return false }
+                    let code = part.sections[0], constants = part.sections[1]
+                    let second = cursor + MemoryLayout<segment_command_64>.size + MemoryLayout<section_64>.size
+                    let flags: UInt32 = image.littleEndianValue(at: second + 64)
+                    guard code.name == "__text", code.size == 0,
+                          constants.name == "__const", constants.offset == code.offset, flags == 0,
+                          constants.offset >= end, UInt64(constants.offset) <= part.fileSize,
+                          constants.size <= part.fileSize - UInt64(constants.offset)
+                    else { return false }
+                    textSize = part.fileSize
+                case linkedit:
+                    guard !hasLinkedit, part.sections.isEmpty, part.fileOffset == textSize,
+                          part.fileOffset + part.fileSize == image.count, part.initialProtection & VM_PROT_EXECUTE == 0
+                    else { return false }
+                    hasLinkedit = true
+                default: return false
+                }
+            }
+            cursor += size
+        }
+        return cursor == end && hasLinkedit
+    }
+
+    /// Repackaged frameworks can have a short, even zero tail inside __LINKEDIT.
+    /// Limit the exception to the observed range and check every trailing byte.
     static func hasSignaturePadding(
         in image: Data, offset: Int, size: Int, linkeditOffset: UInt64, linkeditSize: UInt64,
     ) -> Bool {
-        guard size >= 12, image.holds(offset, size), image.count - offset - size == 16,
+        guard size >= 12, image.holds(offset, size) else { return false }
+        let padding = image.count - offset - size
+        guard (4 ... 22).contains(padding), padding.isMultiple(of: 2),
               linkeditOffset <= UInt64(offset), linkeditSize == UInt64(image.count) - linkeditOffset,
               image.bigEndianValue(at: offset) as UInt32 == 0xFADE_0CC0
         else { return false }
         let length = Int(image.bigEndianValue(at: offset + 4) as UInt32)
-        return (12 ... size).contains(length) && image.suffix(16).allSatisfy { $0 == 0 }
+        return (12 ... size).contains(length) && image.suffix(padding).allSatisfy { $0 == 0 }
     }
 
     init(file: Data, range: Range<Int>) throws {

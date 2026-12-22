@@ -2,6 +2,13 @@ import Darwin
 import Foundation
 import VPhoneSign
 
+@_cdecl("vp_guest_is_empty_intel_bundle")
+func vpGuestIsEmptyIntelBundle(_ path: UnsafePointer<CChar>) -> Bool {
+    let url = URL(fileURLWithPath: String(cString: path))
+    guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
+    return VPhoneSigner.isEmptyIntelResourceBundle(in: data)
+}
+
 @_cdecl("vp_guest_is_loose_signing_resource")
 func vpGuestIsLooseSigningResource(_ path: UnsafePointer<CChar>) -> Bool {
     let url = URL(fileURLWithPath: String(cString: path))

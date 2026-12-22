@@ -25,6 +25,7 @@ extern CFStringRef kSecCodeInfoEntitlementsDict;
 
 // Implemented in GuestSigner.swift using the shared VPhoneSign target.
 extern bool vp_guest_is_loose_signing_resource(const char *path);
+extern bool vp_guest_is_empty_intel_bundle(const char *path);
 extern char *vp_guest_sign_binary(const char *path, const char *entitlementsPath, const char *certificatePath);
 
 static NSDictionary *vp_info_dictionary_for_app_path(NSString *appPath) {
@@ -146,7 +147,7 @@ static int vp_sign_app(NSString *appPath, NSString *certPath, NSString **errorOu
         return 174;
     }
 
-    NSMutableSet<NSString *> *signedExecutables = [NSMutableSet set];
+    NSMutableSet<NSString *> *handledExecutables = [NSMutableSet set];
     NSURL *fileURL = nil;
     NSDirectoryEnumerator *enumerator = [[NSFileManager defaultManager]
         enumeratorAtURL:[NSURL fileURLWithPath:appPath]
@@ -174,6 +175,16 @@ static int vp_sign_app(NSString *appPath, NSString *certPath, NSString **errorOu
 
         NSString *packageType = infoDict[@"CFBundlePackageType"];
         if ([packageType isEqualToString:@"FMWK"]) {
+            continue;
+        }
+        // Preserve old resource bundles with an empty Intel-only placeholder.
+        // The loose-file scan must not try to sign the same placeholder again.
+        NSString *directory = filePath.stringByDeletingLastPathComponent;
+        if ([packageType isEqualToString:@"BNDL"] && [directory.pathExtension isEqualToString:@"bundle"] &&
+            [bundleExecutable isEqualToString:directory.lastPathComponent.stringByDeletingPathExtension] &&
+            ![bundleMainExecutablePath isEqualToString:mainExecutablePath] &&
+            vp_guest_is_empty_intel_bundle(bundleMainExecutablePath.fileSystemRepresentation)) {
+            [handledExecutables addObject:bundleMainExecutablePath];
             continue;
         }
 
@@ -217,7 +228,7 @@ static int vp_sign_app(NSString *appPath, NSString *certPath, NSString **errorOu
             if (errorOutput) *errorOutput = signOutput;
             return 173;
         }
-        [signedExecutables addObject:bundleMainExecutablePath];
+        [handledExecutables addObject:bundleMainExecutablePath];
     }
 
     // Sign code without an Info.plist executable declaration, such as dylibs.
@@ -229,7 +240,7 @@ static int vp_sign_app(NSString *appPath, NSString *certPath, NSString **errorOu
         errorHandler:nil];
     while ((fileURL = [enumerator nextObject])) {
         NSString *filePath = fileURL.path;
-        if ([signedExecutables containsObject:filePath] || !vp_is_macho_file(filePath)) continue;
+        if ([handledExecutables containsObject:filePath] || !vp_is_macho_file(filePath)) continue;
         NSString *signOutput = @"";
         if (vp_sign_binary(filePath, nil, certPath, &signOutput) != 0) {
             if (errorOutput) *errorOutput = signOutput;

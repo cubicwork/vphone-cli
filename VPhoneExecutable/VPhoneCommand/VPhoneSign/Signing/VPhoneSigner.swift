@@ -74,6 +74,11 @@ public enum VPhoneSigner {
         isUniversalStaticArchive(in: data) || VPhoneMachOImage.isLooseBuildArtifact(in: data)
     }
 
+    /// Only for declared executables in nested BNDL resource directories.
+    public static func isEmptyIntelResourceBundle(in data: Data) -> Bool {
+        VPhoneMachOImage.isEmptyIntelBundle(in: data)
+    }
+
     /// The guest's scan for loose code also encounters static libraries.
     /// Their universal wrapper looks like a Mach-O's, but each slice is an ar archive.
     public static func isUniversalStaticArchive(in data: Data) -> Bool {
