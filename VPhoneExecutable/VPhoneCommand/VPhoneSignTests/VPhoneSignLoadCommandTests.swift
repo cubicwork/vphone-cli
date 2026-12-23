@@ -49,7 +49,7 @@ struct VPhoneSignLoadCommandTests {
     }
 
     @Test
-    func `only short even zero padding inside linkedit may follow a signature`() throws {
+    func `only short zero padding inside linkedit may follow a signature`() throws {
         let data = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
         let options = VPhoneSignOptions(identifier: "padded", mergesExisting: true)
         let signed = try VPhoneSigner.sign(data, options: options)
@@ -62,7 +62,7 @@ struct VPhoneSignLoadCommandTests {
             result.storeLittleEndian(linkedit.fileSize + UInt64(count), at: fileSize)
             return result
         }
-        for count in stride(from: 4, through: 22, by: 2) {
+        for count in 1 ... 26 {
             let input = padded(count)
             #expect(try VPhoneSigner.sign(input, options: options) == signed)
             #expect(try VPhoneSigner.identifier(in: input) == "padded")
@@ -72,11 +72,45 @@ struct VPhoneSignLoadCommandTests {
         dirty[signed.count] = 1
         var invalidBlob = padded(16)
         invalidBlob[signature.dataOffset] = 0
-        for input in [dirty, padded(2), padded(17), padded(24), invalidBlob, signed + Data(count: 16)] {
+        for input in [dirty, padded(27), padded(32), invalidBlob, signed + Data(count: 16)] {
             #expect(throws: VPhoneSignError.self) {
                 try VPhoneSigner.sign(input, options: options)
             }
             #expect(!VPhoneSigner.needsAdHocLibraryResign(in: input))
+        }
+    }
+
+    @Test
+    func `one absent reservation byte requires a complete dylib signature and matching linkedit end`() throws {
+        let data = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
+        let options = VPhoneSignOptions(identifier: "short", mergesExisting: true)
+        let signed = try VPhoneSigner.sign(data, options: options)
+        let parsed = try VPhoneMachOImage(file: signed, range: 0 ..< signed.count)
+        let linkedit = try #require(parsed.segments.first { $0.name == "__LINKEDIT" })
+        let signature = try #require(parsed.signature)
+        let header = MemoryLayout<mach_header_64>.size
+        let sizeField = header + signature.commandOffset + 12
+        let linkeditSize = header + linkedit.commandOffset + 48
+        var short = signed + Data(count: 15)
+        short.storeLittleEndian(UInt32(signature.dataSize + 16), at: sizeField)
+        short.storeLittleEndian(linkedit.fileSize + 16, at: linkeditSize)
+        #expect(try VPhoneSigner.sign(short, options: options) == signed)
+        #expect(try VPhoneSigner.identifier(in: short) == "short")
+        #expect(VPhoneSigner.needsAdHocLibraryResign(in: short))
+        var dirty = short
+        dirty[dirty.count - 1] = 1
+        var badLength = short
+        badLength.storeLittleEndian(UInt32(signature.dataSize + 16).bigEndian, at: signature.dataOffset + 4)
+        var mismatched = short
+        mismatched.storeLittleEndian(linkedit.fileSize + 15, at: linkeditSize)
+        var missingSignature = short
+        missingSignature.storeLittleEndian(UInt32(0), at: header + signature.commandOffset)
+        var executable = short
+        executable.storeLittleEndian(UInt32(MH_EXECUTE), at: 12)
+        for input in [dirty, badLength, mismatched, missingSignature, executable, Data(short.dropLast())] {
+            #expect(throws: VPhoneSignError.self) {
+                try VPhoneSigner.sign(input, options: options)
+            }
         }
     }
 

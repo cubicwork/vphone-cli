@@ -179,26 +179,35 @@ struct VPhoneMachOImage {
         return cursor == end && hasLinkedit
     }
 
-    /// Repackaged frameworks can have a short, even zero tail inside __LINKEDIT.
-    /// Limit the exception to the observed range and check every trailing byte.
+    /// A repackaged library can have zeros after LC_CODE_SIGNATURE, or be
+    /// missing just the last byte of its zero-filled signature reservation.
     static func hasSignaturePadding(
         in image: Data, offset: Int, size: Int, linkeditOffset: UInt64, linkeditSize: UInt64,
     ) -> Bool {
-        guard size >= 12, image.holds(offset, size) else { return false }
+        guard size >= 12, image.holds(offset, 12), linkeditOffset <= UInt64(offset),
+              image.bigEndianValue(at: offset) as UInt32 == 0xFADE_0CC0 else { return false }
         let padding = image.count - offset - size
-        guard (4 ... 22).contains(padding), padding.isMultiple(of: 2),
-              linkeditOffset <= UInt64(offset), linkeditSize == UInt64(image.count) - linkeditOffset,
-              image.bigEndianValue(at: offset) as UInt32 == 0xFADE_0CC0
-        else { return false }
         let length = Int(image.bigEndianValue(at: offset + 4) as UInt32)
-        return (12 ... size).contains(length) && image.suffix(padding).allSatisfy { $0 == 0 }
+        guard (12 ... size).contains(length) else { return false }
+        let available = UInt64(image.count) - linkeditOffset
+        if padding == -1 {
+            // Both commands must agree. Never synthesize any part of the
+            // SuperBlob, or accept a short slice without existing zero slack.
+            guard linkeditSize == available + 1, length < size - 1,
+                  image.suffix(size - 1 - length).allSatisfy({ $0 == 0 }) else { return false }
+            let start = image.startIndex + offset
+            let blob = image.subdata(in: start ..< start + length)
+            return (try? VPhoneCodeSignature.identifier(in: blob)) != nil
+        }
+        return (1 ... 26).contains(padding) && linkeditSize == available
+            && image.suffix(padding).allSatisfy { $0 == 0 }
     }
 
     init(file: Data, range: Range<Int>) throws {
         guard file.holds(range.lowerBound, range.count), range.count >= Self.headerSize else {
             throw VPhoneSignError.malformed("slice at \(range.lowerBound) runs past the end of the file")
         }
-        let image = file.subdata(in: range)
+        var image = file.subdata(in: range)
         let magic: UInt32 = image.littleEndianValue(at: 0)
         guard magic == MH_MAGIC_64 else {
             guard magic == MH_MAGIC || magic == MH_CIGAM || magic == MH_CIGAM_64 else {
@@ -208,7 +217,6 @@ struct VPhoneMachOImage {
         }
 
         self.range = range
-        self.image = image
         cpuType = cpu_type_t(bitPattern: image.littleEndianValue(at: 4) as UInt32)
         // ARM only, deliberately. Everything this signs is either a guest
         // binary — iOS arm64, out of an IPSW — or one of this project's own
@@ -270,7 +278,9 @@ struct VPhoneMachOImage {
                 // an all-zero symbol table is no symbol table, as ldid reads it
                 stringTableEnd = offset == 0 && length == 0 ? nil : UInt64(offset) + UInt64(length)
             case UInt32(LC_SEGMENT_64):
-                try segments.append(Self.segment(in: image, at: start, commandOffset: cursor, size: size))
+                try segments.append(Self.segment(
+                    in: image, at: start, commandOffset: cursor, size: size, checkSignatureTail: true,
+                ))
             default:
                 break
             }
@@ -282,36 +292,55 @@ struct VPhoneMachOImage {
         self.stringTableEnd = stringTableEnd
         self.digests = digests ?? [.sha1, .sha256]
 
+        guard let linkedit = segments.first(where: { $0.name == Self.linkedit }) else {
+            throw VPhoneSignError.malformed("no __LINKEDIT segment")
+        }
+        if segments.contains(where: { $0.fileOffset + $0.fileSize > UInt64(image.count) }) {
+            guard fileType == UInt32(MH_DYLIB), let signature,
+                  segments.count(where: { $0.name == Self.linkedit }) == 1,
+                  commands.count(where: { $0.command == UInt32(LC_CODE_SIGNATURE) }) == 1,
+                  signature.1 + signature.2 == image.count + 1,
+                  Self.hasSignaturePadding(
+                      in: image, offset: signature.1, size: signature.2,
+                      linkeditOffset: linkedit.fileOffset, linkeditSize: linkedit.fileSize,
+                  )
+            else { throw VPhoneSignError.malformed("a segment runs past the end of the slice") }
+            image.append(0)
+        }
+        self.image = image
         if let signature {
             guard image.holds(signature.1, signature.2) else {
                 throw VPhoneSignError.malformed("the existing signature runs past the end of the slice")
             }
             if signature.1 + signature.2 != image.count {
-                guard let linkedit = segments.first(where: { $0.name == Self.linkedit }),
-                      Self.hasSignaturePadding(
-                          in: image, offset: signature.1, size: signature.2,
-                          linkeditOffset: linkedit.fileOffset, linkeditSize: linkedit.fileSize,
-                      )
+                guard Self.hasSignaturePadding(
+                    in: image, offset: signature.1, size: signature.2,
+                    linkeditOffset: linkedit.fileOffset, linkeditSize: linkedit.fileSize,
+                )
                 else {
                     throw VPhoneSignError.malformed("the existing signature does not end the slice")
                 }
             }
         }
-        guard segments.contains(where: { $0.name == Self.linkedit }) else {
-            throw VPhoneSignError.malformed("no __LINKEDIT segment")
-        }
     }
 
-    private static func segment(in image: Data, at start: Int, commandOffset: Int, size: Int) throws -> Segment {
+    private static func segment(
+        in image: Data, at start: Int, commandOffset: Int, size: Int, checkSignatureTail: Bool = false,
+    ) throws -> Segment {
         guard size >= MemoryLayout<segment_command_64>.size else {
             throw VPhoneSignError.malformed("LC_SEGMENT_64 is \(size) bytes")
         }
         let fileOffset: UInt64 = image.littleEndianValue(at: start + 40)
         let fileSize: UInt64 = image.littleEndianValue(at: start + 48)
-        guard fileOffset <= UInt64(image.count), fileSize <= UInt64(image.count) - fileOffset else {
+        let name = Self.name(in: image, at: start + 8)
+        let count = Int(image.littleEndianValue(at: start + 64) as UInt32)
+        let limit = UInt64(image.count)
+        // Only the full parser can validate a one-byte discrepancy against
+        // the signature after all load commands have been read.
+        guard fileOffset <= limit, fileSize <= limit - fileOffset ||
+            (checkSignatureTail && name == linkedit && count == 0 && fileSize == limit - fileOffset + 1) else {
             throw VPhoneSignError.malformed("a segment runs past the end of the slice")
         }
-        let count = Int(image.littleEndianValue(at: start + 64) as UInt32)
         let sectionSize = MemoryLayout<section_64>.size
         guard MemoryLayout<segment_command_64>.size + count * sectionSize <= size else {
             throw VPhoneSignError.malformed("a segment claims \(count) sections it has no room for")
@@ -327,7 +356,7 @@ struct VPhoneMachOImage {
         }
         return Segment(
             commandOffset: commandOffset,
-            name: Self.name(in: image, at: start + 8),
+            name: name,
             fileOffset: fileOffset,
             fileSize: fileSize,
             initialProtection: Int32(bitPattern: image.littleEndianValue(at: start + 60) as UInt32),

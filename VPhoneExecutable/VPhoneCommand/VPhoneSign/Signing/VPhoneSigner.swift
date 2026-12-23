@@ -359,6 +359,12 @@ public enum VPhoneSigner {
             }
             guard let linkedit else { return false }
             guard let signature else { return true }
+            if signature.offset + signature.size == range.count + 1 {
+                // Use the full parser for the rare short-reservation case.
+                guard let slice = try? VPhoneMachOImage(file: data, range: range) else { return false }
+                if VPhoneCodeSignature.needsAdHocUpgrade(in: slice.image.suffix(signature.size)) { return true }
+                continue
+            }
             guard signature.offset >= 0, signature.size >= 0,
                   signature.offset <= range.count, signature.size <= range.count - signature.offset,
                   signature.offset + signature.size == range.count || VPhoneMachOImage.hasSignaturePadding(

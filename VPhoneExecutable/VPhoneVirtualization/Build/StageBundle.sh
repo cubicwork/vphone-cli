@@ -36,13 +36,22 @@ build_project -project "$root/VPhoneExecutable/VPhoneCommand/VPhoneCommand.xcode
     -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$root/.build/XcodeCommand" CODE_SIGNING_ALLOWED=NO build
 
+# Resolve first so the same extension filter is used for both daemon builds,
+# including when the derived data directory starts empty.
+daemon_build="$root/.build/XcodeDaemon"
+build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
+    -scheme vphoned -derivedDataPath "$daemon_build" -resolvePackageDependencies -onlyUsePackageVersionsFromResolvedFile
+overlay="$daemon_build/icli-overlay"
+/bin/zsh "$root/VPhoneDaemon/Configuration/PrepareIcliOverlay.zsh" "$daemon_build" "$overlay"
+daemon_flags="OTHER_SWIFT_FLAGS=\$(inherited) -vfsoverlay \"$overlay/icli.json\""
+
 # Select the device SDK and product suffix explicitly so SwiftPM paths stay iOS
 # even when Xcode only offers host destinations without a simulator runtime.
 build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
     -scheme vphoned -configuration "$configuration" \
     -sdk iphoneos \
     -derivedDataPath "$root/.build/XcodeDaemon" CODE_SIGNING_ALLOWED=NO \
-    SUPPORTS_MACCATALYST=NO EFFECTIVE_PLATFORM_NAME=-iphoneos build
+    SUPPORTS_MACCATALYST=NO EFFECTIVE_PLATFORM_NAME=-iphoneos "$daemon_flags" build
 
 # Apple TV and HomePod guests run vphoned built against the AppleTVOS SDK, so
 # its `#if os(tvOS)` branches and IcliKit's are the tvOS ones. That SDK has no
@@ -66,7 +75,7 @@ build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
     -sdk appletvos \
     -derivedDataPath "$root/.build/XcodeDaemon" CODE_SIGNING_ALLOWED=NO \
     SUPPORTS_MACCATALYST=NO EFFECTIVE_PLATFORM_NAME=-appletvos \
-    FRAMEWORK_SEARCH_PATHS="$tvos_frameworks" build
+    FRAMEWORK_SEARCH_PATHS="$tvos_frameworks" "$daemon_flags" build
 
 build_project -project "$root/VPhoneExecutable/VPhoneEscalator/VPhoneEscalator.xcodeproj" \
     -scheme VPhoneEscalator -configuration "$configuration" \
@@ -84,6 +93,10 @@ guest_products="$root/.build/guest-components/stage"
 # The 26.x guest Swift runtimes lack this symbol, and Swift 6.4 can import it
 # strongly even when vphoned targets iOS 15, causing a dyld crash loop.
 for daemon in "$daemon_products/vphoned" "$tvos_daemon_products/vphoned"; do
+    if ! /usr/bin/grep -aFq 'PlugIns extension check: plug-in ' "$daemon"; then
+        print -u2 -- "IcliKit extension filter missing from $daemon"
+        exit 1
+    fi
     if /usr/bin/nm -u "$daemon" | /usr/bin/grep -q '_swift_initBorrow'; then
         print -u2 -- "${daemon#$root/} requires _swift_initBorrow, which is unavailable on 26.x guests"
         exit 1

@@ -1,0 +1,24 @@
+--- ContainerInstallation.swift
++++ ContainerInstallation.swift
+@@ -40,13 +40,16 @@
+     let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+     return try names.sorted().compactMap { name in
+         let path = directory + "/" + name
+-        guard let info = NSDictionary(contentsOfFile: path + "/Info.plist"),
+-              let bundleID = info["CFBundleIdentifier"] as? String,
+-              let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty, !executable.contains("/"),
+-              FileManager.default.fileExists(atPath: path + "/" + executable) else { return nil }
++        // Match the extension candidates in AppRegistration.registrationPlan.
++        guard name.hasSuffix(".appex"),
++              let info = NSDictionary(contentsOfFile: path + "/Info.plist"),
++              info["NSExtension"] is [String: Any],
++              let bundleID = info["CFBundleIdentifier"] as? String, !bundleID.isEmpty else { return nil }
+         guard bundleID.hasPrefix(owner + ".") else {
+-            throw IcliError.failed("plug-in \(bundleID) does not extend the app identifier \(owner)")
++            throw IcliError.failed("PlugIns extension check: plug-in \(bundleID) does not extend the app identifier \(owner)")
+         }
++        guard let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty, !executable.contains("/"),
++              FileManager.default.fileExists(atPath: path + "/" + executable) else { return nil }
+         return PlugIn(path: path, bundleID: bundleID, executable: executable)
+     }
+ }

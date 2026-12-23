@@ -1,5 +1,17 @@
 # Patch Comparison: Regular / Development / Jailbreak / Experimental
 
+**Local 2.21 Core Bundle, guest app installation (2026-12-23).**
+The signer accepts up to 26 zero bytes after an embedded signature inside
+`__LINKEDIT`. A dylib missing the last byte of its reservation must still
+contain the complete SuperBlob, an identifiable primary CodeDirectory and
+zero slack. Both load commands must agree on the end. The bundle build also
+overlays IcliKit 1.0.0's container check to match the registration plan:
+only `.appex` directories with an `NSExtension` dictionary qualify. The
+owner prefix check remains mandatory for those extensions. Resource bundles
+and XCTest bundles stay in the app. These changes require no firmware patch
+or snapshot change. Run `VPhoneSignTests` and, with the daemon packages
+resolved, `zsh VPhoneDaemon/Tests/run-plugin-tests.zsh`.
+
 The [optional guest SOCKS5 add-on](../Addons/SOCKS5/README.md) applies its UDP association fix to the HEV source at build time. It runs on the existing guest firmware.
 
 > **Elastic VirtIO memory balloon (`kernel-cfw-virtio_balloon`, 2026-12-10, issue #1005).**
