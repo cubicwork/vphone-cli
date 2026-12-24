@@ -36,7 +36,7 @@ build_project -project "$root/VPhoneExecutable/VPhoneCommand/VPhoneCommand.xcode
     -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$root/.build/XcodeCommand" CODE_SIGNING_ALLOWED=NO build
 
-# Resolve first so the same extension filter is used for both daemon builds,
+# Resolve first so the same installation overlay is used for both daemon builds,
 # including when the derived data directory starts empty.
 daemon_build="$root/.build/XcodeDaemon"
 build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
@@ -95,6 +95,10 @@ guest_products="$root/.build/guest-components/stage"
 for daemon in "$daemon_products/vphoned" "$tvos_daemon_products/vphoned"; do
     if ! /usr/bin/grep -aFq 'PlugIns extension check: plug-in ' "$daemon"; then
         print -u2 -- "IcliKit extension filter missing from $daemon"
+        exit 1
+    fi
+    if ! /usr/bin/grep -aFq 'Invalid split HBuilder payload' "$daemon"; then
+        print -u2 -- "IcliKit split payload check missing from $daemon"
         exit 1
     fi
     if /usr/bin/nm -u "$daemon" | /usr/bin/grep -q '_swift_initBorrow'; then

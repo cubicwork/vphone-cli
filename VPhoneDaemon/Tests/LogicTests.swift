@@ -52,6 +52,7 @@ enum LogicTests {
         dataMigrationRecord()
         deviceNameRule()
         do { try notificationServices() } catch { expect(false, "notification services threw \(error)") }
+        do { try watchCompanions() } catch { expect(false, "Watch companions threw \(error)") }
         pointerScroll()
         processSpawnPolicy()
         bootstrapProgramLookup()
@@ -77,6 +78,37 @@ enum LogicTests {
         accessibilityRequests()
         print("\(checks) checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
+    }
+
+    static func watchCompanions() throws {
+        let files = FileManager.default
+        let stage = files.temporaryDirectory.appendingPathComponent("vphone-watch-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: stage) }
+        let app = stage.appendingPathComponent("Example.app")
+        let watch = app.appendingPathComponent("Watch")
+        func writeInfo(_ bundle: URL, _ metadata: [String: Any]) throws {
+            try files.createDirectory(at: bundle, withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: metadata, format: .binary, options: 0)
+                .write(to: bundle.appendingPathComponent("Info.plist"))
+        }
+        let owner = "test.phone"
+        try writeInfo(app, ["CFBundleIdentifier": owner, "CFBundleSupportedPlatforms": ["iPhoneOS"]])
+        try expectEqual(GuestInstallExtensions.setAsideWatchCompanions(in: app), [])
+        for (name, platform, parent) in [
+            ("Paired.app", "WatchOS", owner), ("Other.app", "WatchOS", "test.other"),
+            ("Phone.app", "iPhoneOS", owner), ("Widget.appex", "WatchOS", owner),
+        ] {
+            try writeInfo(watch.appendingPathComponent(name), [
+                "CFBundlePackageType": "APPL", "CFBundleSupportedPlatforms": [platform],
+                "WKCompanionAppBundleIdentifier": parent, "WKWatchKitApp": true,
+            ])
+        }
+        let alias = watch.appendingPathComponent("Alias.app")
+        try files.createSymbolicLink(at: alias, withDestinationURL: watch.appendingPathComponent("Paired.app"))
+        try expectEqual(GuestInstallExtensions.setAsideWatchCompanions(in: app), ["Paired.app"])
+        try expectEqual(files.contentsOfDirectory(atPath: watch.path).sorted(),
+                        ["Alias.app", "Other.app", "Phone.app", "Widget.appex"])
+        try expectEqual(GuestInstallExtensions.setAsideWatchCompanions(in: app), [])
     }
 
     static func notificationServices() throws {

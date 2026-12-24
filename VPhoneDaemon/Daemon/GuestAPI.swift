@@ -331,11 +331,16 @@ enum GuestAPI {
                 }
             }
             var skippedServices: [String] = []
+            var skippedWatchApps: [String] = []
             var result = try installIPAInContainer(path, registration: registration) { app in
                 if registration == .user && certificate.isEmpty {
-                    skippedServices = try GuestInstallExtensions.setAsideConflictingNotificationServices(
-                        in: URL(fileURLWithPath: app),
-                    )
+                    let stagedApp = URL(fileURLWithPath: app)
+                    skippedServices = try GuestInstallExtensions.setAsideConflictingNotificationServices(in: stagedApp)
+                    #if os(iOS)
+                    if !GuestRuntimePlatform.isVisionOS {
+                        skippedWatchApps = try GuestInstallExtensions.setAsideWatchCompanions(in: stagedApp)
+                    }
+                    #endif
                 }
                 try signAppForInstall(app, certificate: certificate)
             }
@@ -343,6 +348,9 @@ enum GuestAPI {
             var message = "Installed \(id) as a \(registration.rawValue) app."
             if !skippedServices.isEmpty {
                 message += " Skipped notification services with the app's bundle ID: " + skippedServices.joined(separator: ", ")
+            }
+            if !skippedWatchApps.isEmpty {
+                message += " Skipped Watch companions: " + skippedWatchApps.joined(separator: ", ")
             }
             result["msg"] = message
             return result

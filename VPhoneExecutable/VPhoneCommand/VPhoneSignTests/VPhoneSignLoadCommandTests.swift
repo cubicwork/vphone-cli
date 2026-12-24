@@ -22,6 +22,11 @@ struct VPhoneSignLoadCommandTests {
         tool.storeLittleEndian(UInt32(tool.count - build), at: build + 4)
         tool.storeLittleEndian(UInt32(PLATFORM_MACOS), at: build + 8)
 
+        var legacy = Data(tool.prefix(build + MemoryLayout<version_min_command>.size))
+        legacy.storeLittleEndian(UInt32(legacy.count - header), at: 20)
+        legacy.storeLittleEndian(UInt32(LC_VERSION_MIN_MACOSX), at: build)
+        legacy.storeLittleEndian(UInt32(legacy.count - build), at: build + 4)
+        legacy.storeLittleEndian(UInt32(0x000A0900), at: build + 8)
         var simulator = tool
         simulator.storeLittleEndian(UInt32(PLATFORM_IOSSIMULATOR), at: build + 8)
         var arm = tool
@@ -29,7 +34,7 @@ struct VPhoneSignLoadCommandTests {
         var object = arm
         object.storeLittleEndian(UInt32(MH_OBJECT), at: 12)
         object.storeLittleEndian(UInt32(PLATFORM_IOS), at: build + 8)
-        for input in [tool, object] {
+        for input in [tool, legacy, object] {
             #expect(VPhoneSigner.isLooseSigningResource(in: input))
             #expect(VPhoneSigner.isLooseSigningResource(in: (Data([0]) + input).dropFirst()))
             #expect(!VPhoneSigner.isLooseSigningResource(in: input.dropLast()))
@@ -43,7 +48,14 @@ struct VPhoneSignLoadCommandTests {
         library.storeLittleEndian(UInt32(MH_DYLIB), at: 12)
         var named = object
         named[header + 8] = 65
-        for input in [arm, simulator, malformed, library, named] {
+        var oversized = tool
+        oversized.storeLittleEndian(UInt32(LC_VERSION_MIN_MACOSX), at: build)
+        var mixed = legacy + tool[build...]
+        mixed.storeLittleEndian(UInt32(3), at: 16)
+        mixed.storeLittleEndian(UInt32(mixed.count - header), at: 20)
+        var mobile = legacy
+        mobile.storeLittleEndian(UInt32(LC_VERSION_MIN_IPHONEOS), at: build)
+        for input in [arm, simulator, malformed, library, named, oversized, mixed, mobile] {
             #expect(!VPhoneSigner.isLooseSigningResource(in: input))
         }
     }

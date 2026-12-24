@@ -1,0 +1,13 @@
+--- Installation.swift
++++ Installation.swift
+@@ -31 +31 @@
+-func stageIPA(_ path: String) throws -> StagedIPA {
++func stageIPA(_ path: String, allowSplitPayload: Bool = false) throws -> StagedIPA {
+@@ -41,6 +41,5 @@
+         let payload = stage + "/Payload"
+         let bundles = try manager.contentsOfDirectory(atPath: payload).filter { $0.hasSuffix(".app") }
+-        guard bundles.count == 1 else { throw IcliError.failed("IPA must contain exactly one Payload/*.app") }
+-        let source = payload + "/" + bundles[0]
++        let source = try stagedAppPath(payload, bundles: bundles, allowSplitPayload: allowSplitPayload)
+         let infoData = try Data(contentsOf: URL(fileURLWithPath: source + "/Info.plist"))
+         guard let info = try PropertyListSerialization.propertyList(from: infoData, format: nil) as? [String: Any],

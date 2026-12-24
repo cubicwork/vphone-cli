@@ -1,9 +1,32 @@
 import Foundation
 
-/// Only for IcliKit's private, temporary Payload. A notification service sharing
-/// its owner's identifier would also share its container. Leave it out of the
-/// staged app before signing; IcliKit still validates every remaining plug-in.
+/// Only for IcliKit's private, temporary Payload. IcliKit copies just the app
+/// and removes the entire stage on both success and failure.
 enum GuestInstallExtensions {
+    /// The iPhone signer visits every nested Info.plist and then scans loose
+    /// Mach-Os. Set aside the entire paired Watch app, including its stubs.
+    static func setAsideWatchCompanions(in stagedApp: URL) throws -> [String] {
+        let watch = stagedApp.appendingPathComponent("Watch")
+        guard isDirectory(watch), let main = info(stagedApp),
+              main["CFBundleSupportedPlatforms"] as? [String] == ["iPhoneOS"],
+              let owner = main["CFBundleIdentifier"] as? String, !owner.isEmpty else { return [] }
+
+        let files = FileManager.default
+        var skipped: [String] = []
+        for child in try files.contentsOfDirectory(at: watch, includingPropertiesForKeys: nil)
+            where child.pathExtension == "app" {
+            guard isDirectory(child), let metadata = info(child),
+                  metadata["CFBundlePackageType"] as? String == "APPL",
+                  metadata["CFBundleSupportedPlatforms"] as? [String] == ["WatchOS"],
+                  metadata["WKCompanionAppBundleIdentifier"] as? String == owner,
+                  metadata["WKWatchKitApp"] as? Bool == true else { continue }
+            try setAside(child, in: stagedApp)
+            skipped.append(child.lastPathComponent)
+        }
+        return skipped.sorted()
+    }
+
+    /// A notification service sharing its owner's identifier would also share its container.
     static func setAsideConflictingNotificationServices(in stagedApp: URL) throws -> [String] {
         let files = FileManager.default
         let plugIns = stagedApp.appendingPathComponent("PlugIns")
@@ -20,12 +43,15 @@ enum GuestInstallExtensions {
                   point["NSExtensionPointIdentifier"] as? String == "com.apple.usernotifications.service"
             else { continue }
 
-            // IcliKit copies just the .app and removes the entire stage on both success and failure.
-            let destination = stagedApp.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
-            try files.moveItem(at: child, to: destination)
+            try setAside(child, in: stagedApp)
             skipped.append(child.lastPathComponent)
         }
         return skipped.sorted()
+    }
+
+    private static func setAside(_ child: URL, in stagedApp: URL) throws {
+        let destination = stagedApp.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.moveItem(at: child, to: destination)
     }
 
     private static func isDirectory(_ url: URL) -> Bool {

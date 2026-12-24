@@ -107,6 +107,10 @@ struct VPhoneMachOImage {
                           + Int(data.littleEndianValue(at: cursor + 20) as UInt32) * MemoryLayout<build_tool_version>.size
                 else { return false }
                 macOS = true
+            case UInt32(LC_VERSION_MIN_MACOSX) where !object:
+                // Pre-LC_BUILD_VERSION command-line tools also ship as loose resources.
+                guard !macOS, size == MemoryLayout<version_min_command>.size else { return false }
+                macOS = true
             case UInt32(LC_VERSION_MIN_IPHONEOS), UInt32(LC_VERSION_MIN_TVOS), UInt32(LC_VERSION_MIN_WATCHOS):
                 if !object { return false }
             case UInt32(LC_CODE_SIGNATURE) where object:

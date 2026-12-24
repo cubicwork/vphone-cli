@@ -1,5 +1,21 @@
 # Patch Comparison: Regular / Development / Jailbreak / Experimental
 
+**Local 2.21 Core Bundle, guest IPA compatibility (2026-12-24).**
+For user installs without a custom certificate on iPhone, vphoned sets aside
+paired WatchKit apps in the temporary payload before both signing passes.
+The owner and platform must match. The loose-file scan also recognizes old
+x86_64 Mac executables with a single, exact-size `LC_VERSION_MIN_MACOSX`.
+Explicit signing, declared programs and libraries retain the ARM checks.
+
+For split uni-app exports, the container installer accepts a single UNI app
+beside an empty-plist HBuilder resource directory only for user registration.
+It checks the manifest ID, name, version and matching directory trees and
+moves only missing web assets into the staged app. It keeps the phone
+manifest. The normal Mach-O, link and plug-in checks still run. The original
+IPA stays unchanged. No firmware or snapshot change is involved.
+Run the `VPhoneSignTests` scheme, `zsh VPhoneDaemon/Tests/run-logic-tests.sh`
+and `zsh VPhoneDaemon/Tests/run-plugin-tests.zsh` with the daemon packages resolved.
+
 **Local 2.21 Core Bundle, guest app installation (2026-12-23).**
 The signer accepts up to 26 zero bytes after an embedded signature inside
 `__LINKEDIT`. A dylib missing the last byte of its reservation must still
