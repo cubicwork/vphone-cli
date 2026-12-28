@@ -51,7 +51,7 @@ enum LogicTests {
         settleVerdicts()
         dataMigrationRecord()
         deviceNameRule()
-        do { try notificationServices() } catch { expect(false, "notification services threw \(error)") }
+        do { try conflictingExtensions() } catch { expect(false, "conflicting extensions threw \(error)") }
         do { try watchCompanions() } catch { expect(false, "Watch companions threw \(error)") }
         pointerScroll()
         processSpawnPolicy()
@@ -111,7 +111,7 @@ enum LogicTests {
         try expectEqual(GuestInstallExtensions.setAsideWatchCompanions(in: app), [])
     }
 
-    static func notificationServices() throws {
+    static func conflictingExtensions() throws {
         let files = FileManager.default
         let stage = files.temporaryDirectory.appendingPathComponent("vphone-extensions-\(UUID().uuidString)")
         defer { try? files.removeItem(at: stage) }
@@ -119,18 +119,27 @@ enum LogicTests {
         let plugIns = app.appendingPathComponent("PlugIns")
         let owner = "com.example.app"
         let notification = "com.apple.usernotifications.service"
+        let widget = "com.apple.widgetkit-extension"
+        let share = "com.apple.share-services"
         func writeInfo(_ bundle: URL, _ metadata: [String: Any]) throws {
             try files.createDirectory(at: bundle, withIntermediateDirectories: true)
             let data = try PropertyListSerialization.data(fromPropertyList: metadata, format: .binary, options: 0)
             try data.write(to: bundle.appendingPathComponent("Info.plist"))
         }
         try writeInfo(app, ["CFBundleIdentifier": owner])
-        try expectEqual(GuestInstallExtensions.setAsideConflictingNotificationServices(in: app), [])
+        try expectEqual(GuestInstallExtensions.setAsideConflictingExtensions(in: app), [])
         for (name, id, point) in [
             ("Conflict.appex", owner, notification),
             ("Valid.appex", owner + ".push", notification),
             ("Unrelated.appex", "other.app.push", notification),
-            ("Widget.appex", owner, "com.apple.widgetkit-extension"),
+            ("Widget.appex", owner, widget),
+            ("ValidWidget.appex", owner + ".widget", widget),
+            ("UnrelatedWidget.appex", "other.app.widget", widget),
+            ("ShareAll.appex", owner, share),
+            ("ShareOne.appex", owner, share),
+            ("ValidShare.appex", owner + ".share", share),
+            ("UnrelatedShare.appex", "other.app.share", share),
+            ("Action.appex", owner, "com.apple.ui-services"),
             ("Resource.bundle", owner, notification),
         ] {
             try writeInfo(plugIns.appendingPathComponent(name), [
@@ -138,15 +147,21 @@ enum LogicTests {
                 "NSExtension": ["NSExtensionPointIdentifier": point],
             ])
         }
-        let skipped = try GuestInstallExtensions.setAsideConflictingNotificationServices(in: app)
-        expectEqual(skipped, ["Conflict.appex"])
+        try writeInfo(plugIns.appendingPathComponent("WrongType.appex"), [
+            "CFBundleIdentifier": owner, "CFBundlePackageType": "APPL",
+            "NSExtension": ["NSExtensionPointIdentifier": widget],
+        ])
+        let skipped = try GuestInstallExtensions.setAsideConflictingExtensions(in: app)
+        expectEqual(skipped, ["Conflict.appex", "ShareAll.appex", "ShareOne.appex", "Widget.appex"])
         try expectEqual(files.contentsOfDirectory(atPath: plugIns.path).sorted(),
-                        ["Resource.bundle", "Unrelated.appex", "Valid.appex", "Widget.appex"])
-        try expectEqual(GuestInstallExtensions.setAsideConflictingNotificationServices(in: app), [])
+                        ["Action.appex", "Resource.bundle", "Unrelated.appex", "UnrelatedShare.appex",
+                         "UnrelatedWidget.appex", "Valid.appex", "ValidShare.appex", "ValidWidget.appex",
+                         "WrongType.appex"])
+        try expectEqual(GuestInstallExtensions.setAsideConflictingExtensions(in: app), [])
         let alias = stage.appendingPathComponent("Alias.appex")
         try files.moveItem(at: plugIns.appendingPathComponent("Resource.bundle"), to: alias)
         try files.createSymbolicLink(at: plugIns.appendingPathComponent("Alias.appex"), withDestinationURL: alias)
-        try expectEqual(GuestInstallExtensions.setAsideConflictingNotificationServices(in: app), [])
+        try expectEqual(GuestInstallExtensions.setAsideConflictingExtensions(in: app), [])
         expect(files.fileExists(atPath: alias.path), "symlink target stays intact")
     }
 

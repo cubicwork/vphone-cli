@@ -26,8 +26,14 @@ enum GuestInstallExtensions {
         return skipped.sorted()
     }
 
-    /// A notification service sharing its owner's identifier would also share its container.
-    static func setAsideConflictingNotificationServices(in stagedApp: URL) throws -> [String] {
+    private static let optionalExtensionPoints: Set<String> = [
+        "com.apple.usernotifications.service",
+        "com.apple.widgetkit-extension",
+        "com.apple.share-services",
+    ]
+
+    /// Only omit known auxiliary extensions that would share their owner's container.
+    static func setAsideConflictingExtensions(in stagedApp: URL) throws -> [String] {
         let files = FileManager.default
         let plugIns = stagedApp.appendingPathComponent("PlugIns")
         guard isDirectory(plugIns), let owner = info(stagedApp)?["CFBundleIdentifier"] as? String,
@@ -40,7 +46,8 @@ enum GuestInstallExtensions {
                   metadata["CFBundlePackageType"] as? String == "XPC!",
                   metadata["CFBundleIdentifier"] as? String == owner,
                   let point = metadata["NSExtension"] as? [String: Any],
-                  point["NSExtensionPointIdentifier"] as? String == "com.apple.usernotifications.service"
+                  let kind = point["NSExtensionPointIdentifier"] as? String,
+                  optionalExtensionPoints.contains(kind)
             else { continue }
 
             try setAside(child, in: stagedApp)
