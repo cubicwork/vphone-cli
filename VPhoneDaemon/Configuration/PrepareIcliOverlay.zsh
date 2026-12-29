@@ -9,7 +9,7 @@ scratch="$(/usr/bin/mktemp -d "$output/derive.XXXXXX")"
 trap '/bin/rm -rf "$scratch"' EXIT
 /usr/bin/patch -s -f -F 0 -o "$scratch/ContainerInstallation.swift" "$sources/ContainerInstallation.swift" < "${0:a:h}/IcliContainer.patch"
 /usr/bin/patch -s -f -F 0 -o "$scratch/base.swift" "$sources/Installation.swift" < "${0:a:h}/IcliInstallation.patch"
-/bin/cat "$scratch/base.swift" "${0:a:h}/IcliSplitPayload.swift" > "$scratch/Installation.swift"
+/bin/cat "$scratch/base.swift" "${0:a:h}/IcliSplitPayload.swift" "${0:a:h}/IcliBuildExtensions.swift" > "$scratch/Installation.swift"
 
 overlay="$scratch/icli.json"
 /usr/bin/plutil -create xml1 "$overlay"

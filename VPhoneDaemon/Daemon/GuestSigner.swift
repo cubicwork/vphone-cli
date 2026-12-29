@@ -47,7 +47,7 @@ func vpGuestSignBinary(
                 password: "",
             )
         }
-        try VPhoneSigner.sign(fileAt: URL(fileURLWithPath: String(cString: path)), options: options)
+        try VPhoneSigner.signForGuestInstall(fileAt: URL(fileURLWithPath: String(cString: path)), options: options)
         return nil
     } catch {
         return strdup(String(describing: error))

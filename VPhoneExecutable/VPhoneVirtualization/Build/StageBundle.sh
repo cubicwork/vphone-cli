@@ -43,7 +43,10 @@ build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
     -scheme vphoned -derivedDataPath "$daemon_build" -resolvePackageDependencies -onlyUsePackageVersionsFromResolvedFile
 overlay="$daemon_build/icli-overlay"
 /bin/zsh "$root/VPhoneDaemon/Configuration/PrepareIcliOverlay.zsh" "$daemon_build" "$overlay"
-daemon_flags="OTHER_SWIFT_FLAGS=\$(inherited) -vfsoverlay \"$overlay/icli.json\""
+# Xcode tracks the SwiftPM checkout, not changes behind the same VFS path.
+# Invalidate cached IcliKit objects when either overlaid source changes.
+overlay_id="$(/bin/cat "$overlay/ContainerInstallation.swift" "$overlay/Installation.swift" | /usr/bin/shasum -a 256 | /usr/bin/cut -c1-16)"
+daemon_flags="OTHER_SWIFT_FLAGS=\$(inherited) -DICLI_OVERLAY_$overlay_id -vfsoverlay \"$overlay/icli.json\""
 
 # Select the device SDK and product suffix explicitly so SwiftPM paths stay iOS
 # even when Xcode only offers host destinations without a simulator runtime.

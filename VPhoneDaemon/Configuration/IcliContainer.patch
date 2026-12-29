@@ -25,6 +25,6 @@
 @@ -138,4 +141,4 @@
      let manager = FileManager.default
 -    let staged = try stageIPA(path)
-+    let staged = try stageIPA(path, allowSplitPayload: registration == .user)
++    let staged = try stageIPA(path, userInstall: registration == .user)
      defer { try? manager.removeItem(atPath: staged.stage) }
      try prepareApp(staged.app)

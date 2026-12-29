@@ -12,6 +12,11 @@ trap '/bin/rm -rf "$temporary"' EXIT
     print 'enum IcliError: Error { case failed(String) }'
     /usr/bin/sed -n '/^private struct PlugIn {/,/^}/p; /^private func appPlugIns(/,/^}/p' "$temporary/ContainerInstallation.swift"
     /usr/bin/sed -n '/^private func stagedAppPath(/,/^}/p' "$temporary/Installation.swift"
+    /usr/bin/sed -n '/^private func removeMissingBuildExtensions(/,/^}/p; /^func validateBundleID(/,/^}/p' "$temporary/Installation.swift"
+    print 'func checkLinks(_ source: String, userInstall: Bool) throws {'
+    print '    let manager = FileManager.default, payload = URL(fileURLWithPath: source).deletingLastPathComponent().path'
+    /usr/bin/sed -n '/if userInstall { try removeMissingBuildExtensions/,/return StagedIPA(/{ /return StagedIPA(/!p; }' "$temporary/Installation.swift"
+    print '}'
     cat <<'SWIFT'
 let app = URL(fileURLWithPath: CommandLine.arguments[1])
 let owner = "test.app"
@@ -100,6 +105,70 @@ let restored = try Data(contentsOf: to.appendingPathComponent("app-service.js"))
 precondition(kept == configured && restored == Data("script".utf8))
 precondition(files.fileExists(atPath: to.appendingPathComponent("pages/main.css").path))
 print("IcliKit split payload checks passed")
+
+try validateBundleID("com.airwheel.aftersale_app")
+for id in ["_root", "app_x/../a", "app_x\n", "app_x ", "app\\x", String(repeating: "a_", count: 101)] {
+    do {
+        try validateBundleID(id)
+        fatalError("Accepted unsafe bundle identifier")
+    } catch IcliError.failed {}
+}
+
+let plugins = phone.appendingPathComponent("PlugIns")
+let extensionName = "ScreenShareExtension.appex"
+let link = plugins.appendingPathComponent(extensionName)
+let buildRoot = payload.appendingPathComponent("IntermediateBuildFilesPath")
+let products = buildRoot.appendingPathComponent("UninstalledProducts/iphoneos")
+let prefix = "../../IntermediateBuildFilesPath/UninstalledProducts/iphoneos/"
+try files.createDirectory(at: plugins, withIntermediateDirectories: true)
+let real = plugins.appendingPathComponent("Real.appex")
+try files.createDirectory(at: real, withIntermediateDirectories: false)
+func makeLink(_ target: String) throws {
+    try files.createSymbolicLink(atPath: link.path, withDestinationPath: target)
+}
+func expectRejected(_ target: String) throws {
+    try makeLink(target)
+    do {
+        try checkLinks(phone.path, userInstall: true)
+        fatalError("Outside link accepted: \(target)")
+    } catch IcliError.failed(let message) {
+        precondition(message.contains("symlink outside"))
+    }
+    let kept = try files.destinationOfSymbolicLink(atPath: link.path)
+    precondition(kept == target)
+    try files.removeItem(at: link)
+}
+try files.createDirectory(at: products.appendingPathComponent(extensionName), withIntermediateDirectories: true)
+try expectRejected(prefix + extensionName)
+try expectRejected(products.appendingPathComponent(extensionName).path)
+try files.removeItem(at: buildRoot)
+try files.createSymbolicLink(atPath: buildRoot.path, withDestinationPath: "absent")
+try makeLink(prefix + extensionName)
+try removeMissingBuildExtensions(payload: payload.path, app: phone.path)
+let untouched = try files.destinationOfSymbolicLink(atPath: link.path)
+precondition(untouched == prefix + extensionName)
+try files.removeItem(at: buildRoot)
+_ = try? checkLinks(phone.path, userInstall: false)
+let systemLink = try files.destinationOfSymbolicLink(atPath: link.path)
+precondition(systemLink == prefix + extensionName)
+try checkLinks(phone.path, userInstall: true)
+let remaining = try files.contentsOfDirectory(atPath: plugins.path)
+precondition(remaining == ["Real.appex"])
+for target in [prefix + "Other.appex", "../Real.appex", "../../other.appex"] {
+    try makeLink(target)
+    try removeMissingBuildExtensions(payload: payload.path, app: phone.path)
+    let kept = try files.destinationOfSymbolicLink(atPath: link.path)
+    precondition(kept == target)
+    try files.removeItem(at: link)
+}
+let outside = payload.appendingPathComponent("Outside")
+try files.moveItem(at: plugins, to: outside)
+try files.createSymbolicLink(at: plugins, withDestinationURL: outside)
+try makeLink(prefix + extensionName)
+try removeMissingBuildExtensions(payload: payload.path, app: phone.path)
+let outsideLink = try files.destinationOfSymbolicLink(atPath: link.path)
+precondition(outsideLink == prefix + extensionName)
+print("IcliKit staged extension and bundle identifier checks passed")
 SWIFT
 } > "$temporary/main.swift"
 /usr/bin/xcrun --sdk macosx swift -module-cache-path "$temporary/cache" "$temporary/main.swift" "$temporary/Test.app"

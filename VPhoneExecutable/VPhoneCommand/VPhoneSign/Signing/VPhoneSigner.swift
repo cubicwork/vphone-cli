@@ -140,6 +140,75 @@ public enum VPhoneSigner {
         // FirmwarePatcher's InPlaceRewrite.swift.
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let signed = try sign(data, options: options)
+        try replaceFile(at: url) { try signed.write(to: $0, options: .atomic) }
+        return signed
+    }
+
+    /// The guest installer needs only the file on disk. Avoid materializing
+    /// both input and output for large thin ARM64 executables and dylibs.
+    public static func signForGuestInstall(fileAt url: URL, options: VPhoneSignOptions) throws {
+        try signForGuestInstall(fileAt: url, options: options, streamingThreshold: 128 * 1024 * 1024)
+    }
+
+    static func signForGuestInstall(fileAt url: URL, options: VPhoneSignOptions, streamingThreshold: Int) throws {
+        let length = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard length > streamingThreshold else {
+            try sign(fileAt: url, options: options)
+            return
+        }
+        let data = try Data(contentsOf: url, options: .alwaysMapped)
+        guard data.count >= 8, data.littleEndianValue(at: 0) as UInt32 == MH_MAGIC_64,
+              data.littleEndianValue(at: 4) as UInt32 == UInt32(CPU_TYPE_ARM64) else {
+            try sign(fileAt: url, options: options)
+            return
+        }
+        let slice = try VPhoneMachOImage(file: data, range: data.indices)
+        let signature = try signature(
+            for: slice,
+            identifier: options.identifier ?? url.lastPathComponent,
+            digests: options.style == .appleAdHoc ? [.sha256] : slice.digests,
+            options: options,
+        )
+        let layout = try slice.signingLayout(
+            alignment: slice.linkeditAlignment,
+            signatureSize: { signature.allocation(codeLimit: $0) },
+        )
+        try replaceFile(at: url) { temporary in
+            let input = try FileHandle(forReadingFrom: url)
+            defer { try? input.close() }
+            let fd = open(temporary.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            let blob = try signature.blob(
+                readCode: { range in
+                    // Read sequentially, touching the mapping only for metadata.
+                    let count = min(range.upperBound, layout.codeEnd) - range.lowerBound
+                    var block = try input.read(upToCount: count) ?? Data()
+                    guard block.count == count else {
+                        throw VPhoneSignError.signingFailed("short read while signing")
+                    }
+                    if count < range.count { block.append(Data(count: range.count - count)) }
+                    if range.lowerBound < layout.header.count {
+                        let part = layout.header[range.lowerBound ..< min(layout.header.count, range.upperBound)]
+                        block.replaceSubrange(0 ..< part.count, with: part)
+                    }
+                    try output.write(contentsOf: block)
+                    return block
+                },
+                codeLimit: layout.codeLimit,
+                executable: slice.executableSegment,
+                cms: cmsBuilder(options: options),
+            )
+            guard blob.count <= layout.size else {
+                throw VPhoneSignError.malformed("the signature grew between being measured and being written")
+            }
+            try output.write(contentsOf: blob)
+            try output.write(contentsOf: Data(count: layout.size - blob.count))
+            try output.close()
+        }
+    }
+
+    private static func replaceFile(at url: URL, write: (URL) throws -> Void) throws {
         // The same path ldid takes: a temporary beside the file, its mode
         // copied over, then rename(2). It has to be rename and not
         // replaceItemAt because a great many of the files this signs are
@@ -149,7 +218,8 @@ public enum VPhoneSigner {
         // leaves the original untouched rather than half written.
         let temporary = url.deletingLastPathComponent()
             .appendingPathComponent(".\(url.lastPathComponent).vphonesign.\(getpid()).\(UUID().uuidString)")
-        try signed.write(to: temporary, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try write(temporary)
         var info = stat()
         if lstat(url.path, &info) == 0 {
             _ = chmod(temporary.path, info.st_mode & 0o7777)
@@ -158,10 +228,8 @@ public enum VPhoneSigner {
         }
         guard rename(temporary.path, url.path) == 0 else {
             let reason = String(cString: strerror(errno))
-            try? FileManager.default.removeItem(at: temporary)
             throw VPhoneSignError.signingFailed("cannot replace \(url.path): \(reason)")
         }
-        return signed
     }
 
     /// Signs `data`. `options.identifier` must be set; the file-based entry
@@ -189,19 +257,22 @@ public enum VPhoneSigner {
                 digests: digests,
                 options: options,
             )
-            let executable = slice.executableSegment
-            try images.append(slice.signed(
+            let layout = try slice.signingLayout(
                 alignment: alignment,
                 signatureSize: { signature.allocation(codeLimit: $0) },
-                makeSignature: { code, codeLimit in
-                    try signature.blob(
-                        code: code,
-                        codeLimit: codeLimit,
-                        executable: executable,
-                        cms: cmsBuilder(options: options),
-                    )
-                },
-            ))
+            )
+            var code = slice.image.prefix(layout.codeEnd) + Data(count: layout.codeLimit - layout.codeEnd)
+            code.replaceSubrange(0 ..< layout.header.count, with: layout.header)
+            let blob = try signature.blob(
+                readCode: { code[$0] },
+                codeLimit: layout.codeLimit,
+                executable: slice.executableSegment,
+                cms: cmsBuilder(options: options),
+            )
+            guard blob.count <= layout.size else {
+                throw VPhoneSignError.malformed("the signature grew between being measured and being written")
+            }
+            images.append(code + blob + Data(count: layout.size - blob.count))
         }
         return try file.assembled(images)
     }
@@ -362,7 +433,7 @@ public enum VPhoneSigner {
             if signature.offset + signature.size == range.count + 1 {
                 // Use the full parser for the rare short-reservation case.
                 guard let slice = try? VPhoneMachOImage(file: data, range: range) else { return false }
-                if VPhoneCodeSignature.needsAdHocUpgrade(in: slice.image.suffix(signature.size)) { return true }
+                if VPhoneCodeSignature.needsAdHocUpgrade(in: slice.image.dropFirst(signature.offset)) { return true }
                 continue
             }
             guard signature.offset >= 0, signature.size >= 0,

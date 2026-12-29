@@ -99,15 +99,15 @@ struct VPhoneCodeSignature {
 
     // MARK: Writing
 
-    /// The SuperBlob over `code`, which is the slice up to `codeLimit` with
-    /// its load commands already final.
+    /// Read consecutive blocks up to `codeLimit` with final load commands.
+    /// The returned SuperBlob covers precisely the bytes read.
     ///
     /// `cms` is given the primary CodeDirectory and the cdhashes of them all
     /// and returns the blob to put in the signature slot; it is nil for an
     /// ad-hoc signature, and for an Apple-style one it returns no bytes at
     /// all, which is the empty wrapper `codesign` writes.
     func blob(
-        code: Data,
+        readCode: (Range<Int>) throws -> Data,
         codeLimit: Int,
         executable: (base: UInt64, limit: UInt64),
         cms: ((_ primary: Data, _ cdHashes: [Data]) throws -> Data)? = nil,
@@ -118,16 +118,28 @@ struct VPhoneCodeSignature {
             blobs.append((7, Self.wrapped(0xFADE_7172, entitlements.der)))
         }
 
-        var directories: [Data] = []
-        for (index, digest) in digests.enumerated() {
-            let directory = directory(
-                digest: digest,
-                code: code,
-                codeLimit: codeLimit,
-                executable: executable,
-                blobs: blobs,
-            )
-            directories.append(directory)
+        var directories = digests.map {
+            directoryPrefix(digest: $0, codeLimit: codeLimit, executable: executable, blobs: blobs)
+        }
+        // Read each block once, keeping the original per-page hash boundaries
+        // even for deployment targets that need both SHA-1 and SHA-256.
+        let blockSize = Self.pageSize * 1024
+        for offset in stride(from: 0, to: codeLimit, by: blockSize) {
+            try autoreleasepool {
+                let range = offset ..< min(offset + blockSize, codeLimit)
+                let block = try readCode(range)
+                guard block.count == range.count else {
+                    throw VPhoneSignError.signingFailed("short read while signing")
+                }
+                for start in stride(from: block.startIndex, to: block.endIndex, by: Self.pageSize) {
+                    let page = block[start ..< min(start + Self.pageSize, block.endIndex)]
+                    for index in digests.indices {
+                        directories[index].append(digests[index].hash(page))
+                    }
+                }
+            }
+        }
+        for (index, directory) in directories.enumerated() {
             blobs.append((index == 0 ? 0 : 0x1000 + UInt32(index) - 1, directory))
         }
 
@@ -153,9 +165,8 @@ struct VPhoneCodeSignature {
         return blobs.reduce(superBlob) { $0 + $1.bytes }
     }
 
-    private func directory(
+    private func directoryPrefix(
         digest: Digest,
-        code: Data,
         codeLimit: Int,
         executable: (base: UInt64, limit: UInt64),
         blobs: [(slot: UInt32, bytes: Data)],
@@ -167,7 +178,7 @@ struct VPhoneCodeSignature {
         let size = Self.directoryHeader + identifierBytes.count + teamBytes.count
             + (special + pages) * digest.size
 
-        var directory = Data()
+        var directory = Data(capacity: size)
         directory.appendBigEndian(0xFADE_0C02 as UInt32)
         directory.appendBigEndian(UInt32(size))
         directory.appendBigEndian(0x0002_0400 as UInt32) // the version with an executable segment
@@ -199,9 +210,6 @@ struct VPhoneCodeSignature {
         for slot in (1 ... special).reversed() {
             let hashed = slot == 1 ? infoPlist : blobs.first { $0.slot == UInt32(slot) }?.bytes
             directory.append(hashed.map(digest.hash) ?? Data(count: digest.size))
-        }
-        for start in stride(from: 0, to: codeLimit, by: Self.pageSize) {
-            directory.append(digest.hash(code.subdata(in: start ..< min(start + Self.pageSize, codeLimit))))
         }
         return directory
     }

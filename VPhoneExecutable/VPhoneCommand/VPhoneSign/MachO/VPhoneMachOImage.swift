@@ -211,7 +211,8 @@ struct VPhoneMachOImage {
         guard file.holds(range.lowerBound, range.count), range.count >= Self.headerSize else {
             throw VPhoneSignError.malformed("slice at \(range.lowerBound) runs past the end of the file")
         }
-        var image = file.subdata(in: range)
+        // Keep the read-only mapping for a thin image. Slices need zero-based indices.
+        let image = file.startIndex == 0 && range == file.indices ? file : file.subdata(in: range)
         let magic: UInt32 = image.littleEndianValue(at: 0)
         guard magic == MH_MAGIC_64 else {
             guard magic == MH_MAGIC || magic == MH_CIGAM || magic == MH_CIGAM_64 else {
@@ -292,7 +293,6 @@ struct VPhoneMachOImage {
         }
         self.segments = segments
         self.commands = commands
-        self.signature = signature
         self.stringTableEnd = stringTableEnd
         self.digests = digests ?? [.sha1, .sha256]
 
@@ -300,17 +300,20 @@ struct VPhoneMachOImage {
             throw VPhoneSignError.malformed("no __LINKEDIT segment")
         }
         if segments.contains(where: { $0.fileOffset + $0.fileSize > UInt64(image.count) }) {
-            guard fileType == UInt32(MH_DYLIB), let signature,
+            guard fileType == UInt32(MH_DYLIB), let old = signature,
                   segments.count(where: { $0.name == Self.linkedit }) == 1,
                   commands.count(where: { $0.command == UInt32(LC_CODE_SIGNATURE) }) == 1,
-                  signature.1 + signature.2 == image.count + 1,
+                  old.1 + old.2 == image.count + 1,
                   Self.hasSignaturePadding(
-                      in: image, offset: signature.1, size: signature.2,
+                      in: image, offset: old.1, size: old.2,
                       linkeditOffset: linkedit.fileOffset, linkeditSize: linkedit.fileSize,
                   )
             else { throw VPhoneSignError.malformed("a segment runs past the end of the slice") }
-            image.append(0)
+            // Only reservation padding is missing. Bound reads to the bytes
+            // present instead of copying the entire mapping to append a zero.
+            signature = (old.0, old.1, old.2 - 1)
         }
+        self.signature = signature
         self.image = image
         if let signature {
             guard image.holds(signature.1, signature.2) else {
@@ -493,20 +496,21 @@ struct VPhoneMachOImage {
 
     // MARK: Rewriting
 
-    /// The slice with `makeSignature` laid over it, `__LINKEDIT` grown to
-    /// hold it and the load command pointing at it.
-    ///
-    /// The signature's length has to be known before anything is hashed —
-    /// the load commands carry it and are themselves hashed — so the caller
-    /// supplies a size first and the bytes second.
-    func signed(
+    /// Rebuild the header before hashing. Both output paths must sign the
+    /// same load commands, including the final signature offset and size.
+    func signingLayout(
         alignment: Int,
         signatureSize: (_ codeLimit: Int) -> Int,
-        makeSignature: (_ code: Data, _ codeLimit: Int) throws -> Data,
-    ) throws -> Data {
+    ) throws -> (header: Data, codeEnd: Int, codeLimit: Int, size: Int) {
         let codeEnd = try codeEnd()
         let codeLimit = codeEnd.aligned(to: 16)
+        guard codeLimit <= Int(UInt32.max) else {
+            throw VPhoneSignError.noRoom("signature offset exceeds LC_CODE_SIGNATURE")
+        }
         let size = signatureSize(codeLimit).aligned(to: 16)
+        guard size <= Int(UInt32.max) else {
+            throw VPhoneSignError.noRoom("signature size exceeds LC_CODE_SIGNATURE")
+        }
 
         // ldid drops the old LC_CODE_SIGNATURE and puts a fresh one after
         // every other command, so the command area is laid out again rather
@@ -600,19 +604,14 @@ struct VPhoneMachOImage {
         // that what follows stays where the rest of the file expects it
         area.append(Data(count: max(0, commandsSize - rebuilt)))
 
-        var code = image.prefix(codeEnd) + Data(count: codeLimit - codeEnd)
-        guard code.holds(Self.headerSize, area.count) else {
+        guard Self.headerSize + area.count <= codeLimit else {
             throw VPhoneSignError.noRoom("the slice ends inside the command area")
         }
-        code.replaceSubrange(Self.headerSize ..< Self.headerSize + area.count, with: area)
-        code.storeLittleEndian(UInt32(carried.count + 1), at: 16)
-        code.storeLittleEndian(UInt32(rebuilt), at: 20)
-
-        let blob = try makeSignature(code, codeLimit)
-        guard blob.count <= size else {
-            throw VPhoneSignError.malformed("the signature grew between being measured and being written")
-        }
-        return code + blob + Data(count: size - blob.count)
+        var header = Data(image.prefix(Self.headerSize))
+        header.append(area)
+        header.storeLittleEndian(UInt32(carried.count + 1), at: 16)
+        header.storeLittleEndian(UInt32(rebuilt), at: 20)
+        return (header, codeEnd, codeLimit, size)
     }
 }
 

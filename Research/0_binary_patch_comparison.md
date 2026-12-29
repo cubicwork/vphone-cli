@@ -1,5 +1,15 @@
 # Patch Comparison: Regular / Development / Jailbreak / Experimental
 
+**Local 2.21 Core Bundle, guest IPA compatibility (2026-12-29).**
+Guest installs stream thin ARM64 files over 128 MiB in 4 MiB blocks, hashing
+the final bytes in 4 KiB pages before replacing the original by rename.
+For user installs, the private staging directory drops a missing Xcode
+extension link only when its name matches the uninstalled product and
+the entire intermediate build root is absent. The extension remains unavailable.
+IcliKit accepts underscores in app identifiers, including for uninstall.
+The build includes an overlay source digest in its Swift flags so incremental
+daemon builds pick up changes to the pinned package overlay.
+
 **Local 2.21 Core Bundle, guest IPA compatibility (2026-12-24).**
 For user installs without a custom certificate on iPhone, vphoned sets aside
 paired WatchKit apps in the temporary payload before both signing passes.

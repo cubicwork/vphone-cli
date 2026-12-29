@@ -18,6 +18,61 @@ import Testing
 /// rather than compared live.
 @Suite("VPhoneSign is byte-identical to ldid")
 struct VPhoneSignParityTests {
+    @Test(arguments: ["hello-arm64", "hello-arm64e", "hello-dylib", "hello-fat"])
+    func guestFileSigning(_ name: String) throws {
+        let directory = try VPhoneSignFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = try VPhoneSignFixtures.copy(VPhoneSignFixtures.url(name), into: directory, as: name)
+        let options = VPhoneSignOptions(identifier: name, mergesExisting: true)
+        let expected = try VPhoneSigner.sign(Data(contentsOf: file), options: options)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: file.path)
+        try VPhoneSigner.signForGuestInstall(fileAt: file, options: .init(mergesExisting: true), streamingThreshold: 0)
+        #expect(try Data(contentsOf: file) == expected)
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o555)
+    }
+
+    @Test
+    func guestSigningReadsEachBlockOnceForBothDigests() throws {
+        let block = 4 * 1024 * 1024
+        let tail = Data(repeating: 0x7C, count: 16)
+        let code = Data(count: block) + tail
+        var reads: [Range<Int>] = []
+        let signature = VPhoneCodeSignature(identifier: "test")
+        let blob = try signature.blob(
+            readCode: { range in
+                reads.append(range)
+                return code[range]
+            },
+            codeLimit: code.count,
+            executable: (0, 0),
+        )
+        #expect(reads == [0 ..< block, block ..< code.count])
+        for digest in signature.digests {
+            #expect(blob.range(of: digest.hash(tail)) != nil)
+        }
+    }
+
+    @Test
+    func interruptedGuestSignatureLeavesOriginal() throws {
+        struct FailingIdentity: VPhoneSigningIdentity {
+            let commonName = "Test"
+            let teamIdentifier = "Test"
+            func cms(codeDirectory: Data, cdHashes: [Data]) throws -> Data {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        }
+        let directory = try VPhoneSignFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = try VPhoneSignFixtures.copy(VPhoneSignFixtures.url("hello-arm64"), into: directory, as: "test")
+        let original = try Data(contentsOf: file)
+        #expect(throws: CocoaError.self) {
+            try VPhoneSigner.signForGuestInstall(fileAt: file, options: .init(identity: FailingIdentity()), streamingThreshold: 0)
+        }
+        #expect(try Data(contentsOf: file) == original)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["test"])
+    }
+
     // MARK: - Ad-hoc, which is nearly every call
 
     @Test
